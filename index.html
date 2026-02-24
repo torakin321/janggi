@@ -26,6 +26,13 @@
             color: #e2b96f;
             letter-spacing: 8px;
         }
+        #mode-panel {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
         #info-panel {
             display: flex;
             align-items: center;
@@ -51,6 +58,15 @@
             transition: background 0.2s;
         }
         .btn:hover { background: #0f3460; }
+        .btn.active { background: #e2b96f; color: #1a1a2e; font-weight: bold; }
+        .btn-group { display: flex; gap: 0; }
+        .btn-group .btn {
+            border-radius: 0;
+            border-right-width: 0;
+        }
+        .btn-group .btn:first-child { border-radius: 8px 0 0 8px; }
+        .btn-group .btn:last-child { border-radius: 0 8px 8px 0; border-right-width: 2px; }
+        .label { font-size: 14px; color: #aaa; }
         #canvas-wrap {
             position: relative;
             border-radius: 12px;
@@ -59,6 +75,30 @@
         canvas {
             display: block;
             border-radius: 12px;
+        }
+        #thinking-overlay {
+            display: none;
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.3);
+            border-radius: 12px;
+            justify-content: center;
+            align-items: center;
+            font-size: 22px;
+            font-weight: bold;
+            color: #e2b96f;
+            text-shadow: 0 2px 8px rgba(0,0,0,0.5);
+        }
+        #thinking-overlay.show { display: flex; }
+        .thinking-dots::after {
+            content: '';
+            animation: dots 1.5s steps(4, end) infinite;
+        }
+        @keyframes dots {
+            0% { content: ''; }
+            25% { content: '.'; }
+            50% { content: '..'; }
+            75% { content: '...'; }
         }
         #status {
             font-size: 20px;
@@ -79,6 +119,24 @@
 <body>
 <div id="game-container">
     <h1>조 선 장 기</h1>
+    <div id="mode-panel">
+        <span class="label">대전:</span>
+        <div class="btn-group">
+            <button class="btn active" data-mode="ai" id="mode-ai">AI 대전</button>
+            <button class="btn" data-mode="human" id="mode-human">2인 대전</button>
+        </div>
+        <span class="label" id="diff-label">난이도:</span>
+        <div class="btn-group" id="diff-group">
+            <button class="btn" data-diff="1" id="diff-1">하</button>
+            <button class="btn active" data-diff="2" id="diff-2">중</button>
+            <button class="btn" data-diff="3" id="diff-3">상</button>
+        </div>
+        <span class="label" id="side-label">내 편:</span>
+        <div class="btn-group" id="side-group">
+            <button class="btn active" data-side="cho" id="side-cho">楚 (초)</button>
+            <button class="btn" data-side="han" id="side-han">漢 (한)</button>
+        </div>
+    </div>
     <div id="info-panel">
         <div id="turn-indicator"></div>
         <button class="btn" id="pass-btn">한 수 쉼</button>
@@ -86,6 +144,9 @@
     </div>
     <div id="canvas-wrap">
         <canvas id="board"></canvas>
+        <div id="thinking-overlay">
+            <span>AI 생각 중<span class="thinking-dots"></span></span>
+        </div>
     </div>
     <div id="status"></div>
     <div id="captured-panel">
@@ -109,15 +170,14 @@ const W = (COLS - 1) * CELL + PAD * 2;
 const H = (ROWS - 1) * CELL + PAD * 2;
 const PIECE_R = 27;
 
-const CHO = 'cho';   // 초 (녹색)
-const HAN = 'han';   // 한 (적색)
+const CHO = 'cho';
+const HAN = 'han';
 
 const TYPES = {
     GENERAL: 'general', ADVISOR: 'advisor', ELEPHANT: 'elephant',
     HORSE: 'horse', CHARIOT: 'chariot', CANNON: 'cannon', SOLDIER: 'soldier'
 };
 
-// 기물 한자
 const CHAR_MAP = {
     [CHO]: {
         general: '楚', advisor: '士', elephant: '象',
@@ -129,7 +189,6 @@ const CHAR_MAP = {
     }
 };
 
-// 색상
 const COLORS = {
     [CHO]: { fill: '#1b6e3a', stroke: '#2ecc71', text: '#c8f7dc' },
     [HAN]: { fill: '#8b2232', stroke: '#e74c3c', text: '#fdd' }
@@ -138,7 +197,7 @@ const COLORS = {
 const BOARD_BG = '#e8c777';
 const LINE_COLOR = '#5a4226';
 
-// 궁 위치
+// ─── 궁 관련 ────────────────────────────────────────
 function inPalace(r, c, side) {
     if (c < 3 || c > 5) return false;
     if (side === HAN) return r >= 0 && r <= 2;
@@ -150,11 +209,8 @@ function inAnyPalace(r, c) {
     return (r >= 0 && r <= 2) || (r >= 7 && r <= 9);
 }
 
-// 궁 대각선 연결
 const PALACE_DIAGS = [
-    // 한 궁
     [[0,3],[1,4]], [[1,4],[2,5]], [[0,5],[1,4]], [[1,4],[2,3]],
-    // 초 궁
     [[7,3],[8,4]], [[8,4],[9,5]], [[7,5],[8,4]], [[8,4],[9,3]]
 ];
 
@@ -167,21 +223,25 @@ function areDiagAdjacent(r1, c1, r2, c2) {
 }
 
 // ─── 게임 상태 ──────────────────────────────────────
-let board = [];      // board[r][c] = { side, type } | null
+let board = [];
 let turn = CHO;
-let selected = null; // { r, c }
-let validMoves = []; // [{ r, c }]
+let selected = null;
+let validMoves = [];
 let gameOver = false;
 let capturedBy = { [CHO]: [], [HAN]: [] };
-let lastMove = null; // { from: {r,c}, to: {r,c} }
+let lastMove = null;
+let aiThinking = false;
+
+// 설정
+let gameMode = 'ai';      // 'ai' | 'human'
+let aiDifficulty = 2;     // 1=하, 2=중, 3=상
+let playerSide = CHO;     // 플레이어가 조종하는 편
 
 // ─── 초기 배치 ──────────────────────────────────────
 function initBoard() {
     board = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
-
     const place = (r, c, side, type) => { board[r][c] = { side, type }; };
 
-    // 한 (위쪽, 적색)
     place(0, 0, HAN, TYPES.CHARIOT);
     place(0, 1, HAN, TYPES.HORSE);
     place(0, 2, HAN, TYPES.ELEPHANT);
@@ -195,7 +255,6 @@ function initBoard() {
     place(2, 7, HAN, TYPES.CANNON);
     for (let c = 0; c <= 8; c += 2) place(3, c, HAN, TYPES.SOLDIER);
 
-    // 초 (아래쪽, 녹색)
     place(9, 0, CHO, TYPES.CHARIOT);
     place(9, 1, CHO, TYPES.HORSE);
     place(9, 2, CHO, TYPES.ELEPHANT);
@@ -213,6 +272,7 @@ function initBoard() {
     selected = null;
     validMoves = [];
     gameOver = false;
+    aiThinking = false;
     capturedBy = { [CHO]: [], [HAN]: [] };
     lastMove = null;
 }
@@ -233,19 +293,15 @@ function toBoard(px, py) {
 // ─── 이동 규칙 ──────────────────────────────────────
 function onBoard(r, c) { return r >= 0 && r < ROWS && c >= 0 && c < COLS; }
 function isEmpty(r, c) { return onBoard(r, c) && board[r][c] === null; }
-function isEnemy(r, c, side) { return onBoard(r, c) && board[r][c] !== null && board[r][c].side !== side; }
 function canLand(r, c, side) { return onBoard(r, c) && (board[r][c] === null || board[r][c].side !== side); }
 
-// 장군 · 사 이동 (궁 안에서만)
 function getPalaceMoves(piece, r, c) {
     const moves = [];
     const side = piece.side;
-    // 상하좌우
     for (const [dr, dc] of [[0,1],[0,-1],[1,0],[-1,0]]) {
         const nr = r + dr, nc = c + dc;
         if (inPalace(nr, nc, side) && canLand(nr, nc, side)) moves.push({ r: nr, c: nc });
     }
-    // 궁 대각선
     for (const [dr, dc] of [[1,1],[1,-1],[-1,1],[-1,-1]]) {
         const nr = r + dr, nc = c + dc;
         if (inPalace(nr, nc, side) && areDiagAdjacent(r, c, nr, nc) && canLand(nr, nc, side)) {
@@ -255,77 +311,40 @@ function getPalaceMoves(piece, r, c) {
     return moves;
 }
 
-// 象 이동
 function getElephantMoves(piece, r, c) {
     const moves = [];
     const side = piece.side;
-    // 8방향: 직진1 + 대각2
-    const dirs = [
-        { orth: [-1, 0], diag: [[-1, -1], [-1, -1]] }, // 위 -> 왼위위
-        // 각 방향을 명시적으로
-    ];
-    const elephantPaths = [
-        // [orthDr, orthDc, midDr, midDc, endDr, endDc]
-        [-1, 0, -1, -1, -1, -1],  // 위 -> 왼위
-        [-1, 0, -1,  1, -1,  1],  // 위 -> 오른위
-        [ 1, 0,  1, -1,  1, -1],  // 아래 -> 왼아래
-        [ 1, 0,  1,  1,  1,  1],  // 아래 -> 오른아래
-        [ 0, -1, -1, -1, -1, -1], // 왼 -> 위왼
-        [ 0, -1,  1, -1,  1, -1], // 왼 -> 아래왼
-        [ 0,  1, -1,  1, -1,  1], // 오른 -> 위오른
-        [ 0,  1,  1,  1,  1,  1], // 오른 -> 아래오른
-    ];
-    // 좀더 정확하게 재정의
-    const ePaths = [
-        // [step1_dr, step1_dc, step2_dr, step2_dc, step3_dr, step3_dc]
-        [-1, 0, -1, -1, -1, -1],  // 위→좌상→좌상
-        [-1, 0, -1,  1, -1,  1],  // 위→우상→우상
-        [ 1, 0,  1, -1,  1, -1],  // 아래→좌하→좌하
-        [ 1, 0,  1,  1,  1,  1],  // 아래→우하→우하
-        [ 0, -1, -1, -1, -1, -1], // 왼→좌상→좌상
-        [ 0, -1,  1, -1,  1, -1], // 왼→좌하→좌하
-        [ 0,  1, -1,  1, -1,  1], // 오른→우상→우상
-        [ 0,  1,  1,  1,  1,  1], // 오른→우하→우하
-    ];
-
-    // 실제 코끼리 이동 경로 (8방향)
     const paths = [
-        { steps: [[-1,0], [-2,-1], [-3,-2]] }, // 위 → 좌상
-        { steps: [[-1,0], [-2, 1], [-3, 2]] }, // 위 → 우상
-        { steps: [[ 1,0], [ 2,-1], [ 3,-2]] }, // 아래 → 좌하
-        { steps: [[ 1,0], [ 2, 1], [ 3, 2]] }, // 아래 → 우하
-        { steps: [[0,-1], [-1,-2], [-2,-3]] }, // 왼 → 좌상
-        { steps: [[0,-1], [ 1,-2], [ 2,-3]] }, // 왼 → 좌하
-        { steps: [[0, 1], [-1, 2], [-2, 3]] }, // 오른 → 우상
-        { steps: [[0, 1], [ 1, 2], [ 2, 3]] }, // 오른 → 우하
+        { steps: [[-1,0], [-2,-1], [-3,-2]] },
+        { steps: [[-1,0], [-2, 1], [-3, 2]] },
+        { steps: [[ 1,0], [ 2,-1], [ 3,-2]] },
+        { steps: [[ 1,0], [ 2, 1], [ 3, 2]] },
+        { steps: [[0,-1], [-1,-2], [-2,-3]] },
+        { steps: [[0,-1], [ 1,-2], [ 2,-3]] },
+        { steps: [[0, 1], [-1, 2], [-2, 3]] },
+        { steps: [[0, 1], [ 1, 2], [ 2, 3]] },
     ];
-
     for (const { steps } of paths) {
         const [s1, s2, s3] = steps;
-        const m1r = r + s1[0], m1c = c + s1[1]; // 중간1 (직진)
-        const m2r = r + s2[0], m2c = c + s2[1]; // 중간2 (대각)
-        const er = r + s3[0], ec = c + s3[1];   // 도착
+        const m1r = r + s1[0], m1c = c + s1[1];
+        const m2r = r + s2[0], m2c = c + s2[1];
+        const er = r + s3[0], ec = c + s3[1];
         if (!onBoard(er, ec)) continue;
-        if (!isEmpty(m1r, m1c)) continue; // 첫 번째 중간점 막힘
-        if (!isEmpty(m2r, m2c)) continue; // 두 번째 중간점 막힘
+        if (!isEmpty(m1r, m1c)) continue;
+        if (!isEmpty(m2r, m2c)) continue;
         if (canLand(er, ec, side)) moves.push({ r: er, c: ec });
     }
     return moves;
 }
 
-// 馬 이동
 function getHorseMoves(piece, r, c) {
     const moves = [];
     const side = piece.side;
     const paths = [
-        { mid: [-1, 0], end: [-2, -1] },
-        { mid: [-1, 0], end: [-2,  1] },
-        { mid: [ 1, 0], end: [ 2, -1] },
-        { mid: [ 1, 0], end: [ 2,  1] },
-        { mid: [ 0,-1], end: [-1, -2] },
-        { mid: [ 0,-1], end: [ 1, -2] },
-        { mid: [ 0, 1], end: [-1,  2] },
-        { mid: [ 0, 1], end: [ 1,  2] },
+        { mid: [-1, 0], end: [-2, -1] }, { mid: [-1, 0], end: [-2,  1] },
+        { mid: [ 1, 0], end: [ 2, -1] }, { mid: [ 1, 0], end: [ 2,  1] },
+        { mid: [ 0,-1], end: [-1, -2] }, { mid: [ 0,-1], end: [ 1, -2] },
+        { mid: [ 0, 1], end: [-1,  2] }, { mid: [ 0, 1], end: [ 1,  2] },
     ];
     for (const { mid, end } of paths) {
         const mr = r + mid[0], mc = c + mid[1];
@@ -337,12 +356,9 @@ function getHorseMoves(piece, r, c) {
     return moves;
 }
 
-// 車 이동
 function getChariotMoves(piece, r, c) {
     const moves = [];
     const side = piece.side;
-
-    // 직선 이동
     for (const [dr, dc] of [[0,1],[0,-1],[1,0],[-1,0]]) {
         for (let i = 1; i < 10; i++) {
             const nr = r + dr * i, nc = c + dc * i;
@@ -355,16 +371,12 @@ function getChariotMoves(piece, r, c) {
             }
         }
     }
-
-    // 궁 대각선 이동
     if (inAnyPalace(r, c)) {
         for (const [dr, dc] of [[1,1],[1,-1],[-1,1],[-1,-1]]) {
-            // 한 칸 대각 (궁 내부)
             const nr1 = r + dr, nc1 = c + dc;
             if (inAnyPalace(nr1, nc1) && areDiagAdjacent(r, c, nr1, nc1)) {
                 if (board[nr1][nc1] === null) {
                     moves.push({ r: nr1, c: nc1 });
-                    // 두 칸 대각 (궁 대각선 끝)
                     const nr2 = nr1 + dr, nc2 = nc1 + dc;
                     if (inAnyPalace(nr2, nc2) && areDiagAdjacent(nr1, nc1, nr2, nc2)) {
                         if (canLand(nr2, nc2, side)) moves.push({ r: nr2, c: nc2 });
@@ -378,12 +390,9 @@ function getChariotMoves(piece, r, c) {
     return moves;
 }
 
-// 包 이동
 function getCannonMoves(piece, r, c) {
     const moves = [];
     const side = piece.side;
-
-    // 직선 이동 (뛰어넘기)
     for (const [dr, dc] of [[0,1],[0,-1],[1,0],[-1,0]]) {
         let jumped = false;
         for (let i = 1; i < 10; i++) {
@@ -391,7 +400,7 @@ function getCannonMoves(piece, r, c) {
             if (!onBoard(nr, nc)) break;
             if (!jumped) {
                 if (board[nr][nc] !== null) {
-                    if (board[nr][nc].type === TYPES.CANNON) break; // 포는 포를 뛰어넘을 수 없음
+                    if (board[nr][nc].type === TYPES.CANNON) break;
                     jumped = true;
                 }
             } else {
@@ -406,15 +415,12 @@ function getCannonMoves(piece, r, c) {
             }
         }
     }
-
-    // 궁 대각선 포 이동
     if (inAnyPalace(r, c)) {
         for (const [dr, dc] of [[1,1],[1,-1],[-1,1],[-1,-1]]) {
             const nr1 = r + dr, nc1 = c + dc;
             if (!inAnyPalace(nr1, nc1) || !areDiagAdjacent(r, c, nr1, nc1)) continue;
             if (board[nr1][nc1] === null) continue;
             if (board[nr1][nc1].type === TYPES.CANNON) continue;
-            // 뛰어넘음
             const nr2 = nr1 + dr, nc2 = nc1 + dc;
             if (inAnyPalace(nr2, nc2) && areDiagAdjacent(nr1, nc1, nr2, nc2)) {
                 if (board[nr2][nc2] === null) {
@@ -428,19 +434,14 @@ function getCannonMoves(piece, r, c) {
     return moves;
 }
 
-// 卒/兵 이동
 function getSoldierMoves(piece, r, c) {
     const moves = [];
     const side = piece.side;
     const forward = side === CHO ? -1 : 1;
-
-    // 전진, 좌우
     for (const [dr, dc] of [[forward, 0], [0, -1], [0, 1]]) {
         const nr = r + dr, nc = c + dc;
         if (onBoard(nr, nc) && canLand(nr, nc, side)) moves.push({ r: nr, c: nc });
     }
-
-    // 궁 안에서 대각선
     if (inAnyPalace(r, c)) {
         for (const [dr, dc] of [[forward, -1], [forward, 1]]) {
             const nr = r + dr, nc = c + dc;
@@ -452,11 +453,10 @@ function getSoldierMoves(piece, r, c) {
     return moves;
 }
 
-// 기물별 이동 가져오기
 function getRawMoves(piece, r, c) {
     switch (piece.type) {
-        case TYPES.GENERAL: return getPalaceMoves(piece, r, c);
-        case TYPES.ADVISOR: return getPalaceMoves(piece, r, c);
+        case TYPES.GENERAL:  return getPalaceMoves(piece, r, c);
+        case TYPES.ADVISOR:  return getPalaceMoves(piece, r, c);
         case TYPES.ELEPHANT: return getElephantMoves(piece, r, c);
         case TYPES.HORSE:    return getHorseMoves(piece, r, c);
         case TYPES.CHARIOT:  return getChariotMoves(piece, r, c);
@@ -490,7 +490,6 @@ function isInCheck(side) {
     return false;
 }
 
-// 빅장 체크 (두 장군이 같은 열에서 마주보고 사이에 기물 없음)
 function isBikjang() {
     const choGen = findGeneral(CHO);
     const hanGen = findGeneral(HAN);
@@ -504,35 +503,302 @@ function isBikjang() {
     return true;
 }
 
-// 합법 이동 (장군 상태 회피 포함)
 function getValidMoves(piece, r, c) {
     const raw = getRawMoves(piece, r, c);
     const legal = [];
     for (const move of raw) {
-        // 가상 이동
         const captured = board[move.r][move.c];
         board[move.r][move.c] = piece;
         board[r][c] = null;
         if (!isInCheck(piece.side)) {
             legal.push(move);
         }
-        // 복원
         board[r][c] = piece;
         board[move.r][move.c] = captured;
     }
     return legal;
 }
 
-// 모든 합법 이동이 있는지 확인
 function hasAnyLegalMove(side) {
+    for (let r = 0; r < ROWS; r++)
+        for (let c = 0; c < COLS; c++)
+            if (board[r][c] && board[r][c].side === side)
+                if (getValidMoves(board[r][c], r, c).length > 0) return true;
+    return false;
+}
+
+// 한 편의 모든 합법 이동 목록
+function getAllLegalMoves(side) {
+    const allMoves = [];
     for (let r = 0; r < ROWS; r++) {
         for (let c = 0; c < COLS; c++) {
             if (board[r][c] && board[r][c].side === side) {
-                if (getValidMoves(board[r][c], r, c).length > 0) return true;
+                const moves = getValidMoves(board[r][c], r, c);
+                for (const m of moves) {
+                    allMoves.push({ fromR: r, fromC: c, toR: m.r, toC: m.c });
+                }
             }
         }
     }
-    return false;
+    return allMoves;
+}
+
+// ═══════════════════════════════════════════════════
+// ─── AI 엔진 ────────────────────────────────────────
+// ═══════════════════════════════════════════════════
+
+const PIECE_VALUE = {
+    general: 50000,
+    chariot: 1300,
+    cannon: 700,
+    horse: 500,
+    elephant: 300,
+    advisor: 300,
+    soldier: 200
+};
+
+// 위치 보너스 테이블 (초(아래쪽) 기준, 한은 반전)
+// 졸/병: 전진할수록, 중앙일수록 좋음
+const SOLDIER_POS_CHO = [
+    [ 0,  0,  0,  0,  0,  0,  0,  0,  0],
+    [ 0,  0,  0,  0,  0,  0,  0,  0,  0],
+    [ 0,  0,  0,  0,  0,  0,  0,  0,  0],
+    [70, 75, 80, 85, 90, 85, 80, 75, 70],
+    [55, 60, 65, 75, 80, 75, 65, 60, 55],
+    [40, 45, 50, 60, 65, 60, 50, 45, 40],
+    [20, 25, 30, 40, 45, 40, 30, 25, 20],
+    [ 0,  0,  0,  0,  0,  0,  0,  0,  0],
+    [ 0,  0,  0,  0,  0,  0,  0,  0,  0],
+    [ 0,  0,  0,  0,  0,  0,  0,  0,  0],
+];
+
+// 마: 중앙 활동 유리
+const HORSE_POS = [
+    [ 0, 10, 15, 15, 15, 15, 15, 10,  0],
+    [10, 20, 25, 25, 25, 25, 25, 20, 10],
+    [15, 25, 35, 35, 35, 35, 35, 25, 15],
+    [15, 25, 35, 40, 40, 40, 35, 25, 15],
+    [15, 25, 35, 40, 45, 40, 35, 25, 15],
+    [15, 25, 35, 40, 45, 40, 35, 25, 15],
+    [15, 25, 35, 40, 40, 40, 35, 25, 15],
+    [15, 25, 35, 35, 35, 35, 35, 25, 15],
+    [10, 20, 25, 25, 25, 25, 25, 20, 10],
+    [ 0, 10, 15, 15, 15, 15, 15, 10,  0],
+];
+
+// 차: 중앙 열과 진출한 위치가 좋음
+const CHARIOT_POS_CHO = [
+    [10, 15, 15, 20, 25, 20, 15, 15, 10],
+    [15, 20, 20, 25, 30, 25, 20, 20, 15],
+    [15, 20, 20, 25, 30, 25, 20, 20, 15],
+    [15, 20, 20, 25, 30, 25, 20, 20, 15],
+    [20, 25, 25, 30, 35, 30, 25, 25, 20],
+    [15, 20, 20, 25, 25, 25, 20, 20, 15],
+    [10, 15, 15, 20, 20, 20, 15, 15, 10],
+    [ 5, 10, 10, 15, 15, 15, 10, 10,  5],
+    [ 0,  5,  5, 10, 10, 10,  5,  5,  0],
+    [ 0,  5,  5, 10, 10, 10,  5,  5,  0],
+];
+
+// 포: 중앙 활동 유리, 초기 위치 부근이 좋음
+const CANNON_POS_CHO = [
+    [ 5,  5, 10, 15, 20, 15, 10,  5,  5],
+    [ 5, 10, 15, 20, 25, 20, 15, 10,  5],
+    [10, 15, 20, 25, 30, 25, 20, 15, 10],
+    [10, 15, 20, 25, 25, 25, 20, 15, 10],
+    [10, 15, 20, 20, 20, 20, 20, 15, 10],
+    [ 5, 10, 15, 15, 15, 15, 15, 10,  5],
+    [ 5, 10, 15, 15, 15, 15, 15, 10,  5],
+    [ 5, 15, 15, 15, 15, 15, 15, 15,  5],
+    [ 0,  5,  5, 10, 10, 10,  5,  5,  0],
+    [ 0,  0,  5, 10, 10, 10,  5,  0,  0],
+];
+
+function flipTable(table) {
+    return table.slice().reverse();
+}
+
+function getPosBonus(piece, r, c) {
+    const isCho = piece.side === CHO;
+    switch (piece.type) {
+        case TYPES.SOLDIER: {
+            const t = isCho ? SOLDIER_POS_CHO : flipTable(SOLDIER_POS_CHO);
+            return t[r][c];
+        }
+        case TYPES.HORSE:
+            return HORSE_POS[r][c];
+        case TYPES.CHARIOT: {
+            const t = isCho ? CHARIOT_POS_CHO : flipTable(CHARIOT_POS_CHO);
+            return t[r][c];
+        }
+        case TYPES.CANNON: {
+            const t = isCho ? CANNON_POS_CHO : flipTable(CANNON_POS_CHO);
+            return t[r][c];
+        }
+        default:
+            return 0;
+    }
+}
+
+// 평가 함수: aiSide 기준 점수 (양수 = AI 유리)
+function evaluate(aiSide) {
+    const enemy = aiSide === CHO ? HAN : CHO;
+    let score = 0;
+
+    for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+            const p = board[r][c];
+            if (!p) continue;
+            const val = PIECE_VALUE[p.type] + getPosBonus(p, r, c);
+            if (p.side === aiSide) score += val;
+            else score -= val;
+        }
+    }
+
+    // 장군 보너스
+    if (isInCheck(enemy)) score += 120;
+    if (isInCheck(aiSide)) score -= 120;
+
+    return score;
+}
+
+// 이동 정렬 (좋은 수를 먼저 탐색하여 알파-베타 효율 향상)
+function scoreMoveForOrdering(move) {
+    let s = 0;
+    const target = board[move.toR][move.toC];
+    if (target) {
+        // 잡기: MVV-LVA (Most Valuable Victim - Least Valuable Attacker)
+        s += PIECE_VALUE[target.type] * 10 - PIECE_VALUE[board[move.fromR][move.fromC].type];
+    }
+    // 중앙 이동 보너스
+    s += (4 - Math.abs(move.toC - 4)) * 2;
+    return s;
+}
+
+function sortMoves(moves) {
+    return moves.sort((a, b) => scoreMoveForOrdering(b) - scoreMoveForOrdering(a));
+}
+
+// 미니맥스 + 알파-베타 가지치기
+function minimax(depth, alpha, beta, isMaximizing, aiSide) {
+    if (depth === 0) return evaluate(aiSide);
+
+    const currentSide = isMaximizing ? aiSide : (aiSide === CHO ? HAN : CHO);
+
+    // 장군이 없으면 게임 종료
+    if (!findGeneral(currentSide)) {
+        return isMaximizing ? -99999 + (10 - depth) : 99999 - (10 - depth);
+    }
+
+    let moves = getAllLegalMoves(currentSide);
+    if (moves.length === 0) {
+        // 이동 불가 - 장기에서는 패스 가능, 하지만 장군 상태면 패배
+        if (isInCheck(currentSide)) {
+            return isMaximizing ? -99999 + (10 - depth) : 99999 - (10 - depth);
+        }
+        return evaluate(aiSide); // 패스 상황
+    }
+
+    moves = sortMoves(moves);
+
+    if (isMaximizing) {
+        let maxEval = -Infinity;
+        for (const move of moves) {
+            const piece = board[move.fromR][move.fromC];
+            const captured = board[move.toR][move.toC];
+            board[move.toR][move.toC] = piece;
+            board[move.fromR][move.fromC] = null;
+
+            const ev = minimax(depth - 1, alpha, beta, false, aiSide);
+
+            board[move.fromR][move.fromC] = piece;
+            board[move.toR][move.toC] = captured;
+
+            maxEval = Math.max(maxEval, ev);
+            alpha = Math.max(alpha, ev);
+            if (beta <= alpha) break;
+        }
+        return maxEval;
+    } else {
+        let minEval = Infinity;
+        for (const move of moves) {
+            const piece = board[move.fromR][move.fromC];
+            const captured = board[move.toR][move.toC];
+            board[move.toR][move.toC] = piece;
+            board[move.fromR][move.fromC] = null;
+
+            const ev = minimax(depth - 1, alpha, beta, true, aiSide);
+
+            board[move.fromR][move.fromC] = piece;
+            board[move.toR][move.toC] = captured;
+
+            minEval = Math.min(minEval, ev);
+            beta = Math.min(beta, ev);
+            if (beta <= alpha) break;
+        }
+        return minEval;
+    }
+}
+
+function getAIMove(aiSide) {
+    const depthMap = { 1: 2, 2: 3, 3: 4 };
+    const depth = depthMap[aiDifficulty] || 3;
+
+    let moves = getAllLegalMoves(aiSide);
+    if (moves.length === 0) return null;
+
+    moves = sortMoves(moves);
+
+    let bestMove = moves[0];
+    let bestScore = -Infinity;
+
+    for (const move of moves) {
+        const piece = board[move.fromR][move.fromC];
+        const captured = board[move.toR][move.toC];
+        board[move.toR][move.toC] = piece;
+        board[move.fromR][move.fromC] = null;
+
+        const score = minimax(depth - 1, -Infinity, Infinity, false, aiSide);
+
+        board[move.fromR][move.fromC] = piece;
+        board[move.toR][move.toC] = captured;
+
+        // 난이도 하: 약간의 랜덤성 추가
+        const noise = aiDifficulty === 1 ? (Math.random() - 0.5) * 200 : 0;
+
+        if (score + noise > bestScore) {
+            bestScore = score + noise;
+            bestMove = move;
+        }
+    }
+
+    return bestMove;
+}
+
+// AI 턴 실행
+function doAITurn() {
+    if (gameOver || gameMode !== 'ai') return;
+    const aiSide = playerSide === CHO ? HAN : CHO;
+    if (turn !== aiSide) return;
+
+    aiThinking = true;
+    document.getElementById('thinking-overlay').classList.add('show');
+    render();
+
+    // UI가 업데이트되도록 setTimeout 사용
+    setTimeout(() => {
+        const move = getAIMove(aiSide);
+        aiThinking = false;
+        document.getElementById('thinking-overlay').classList.remove('show');
+
+        if (move) {
+            executeMove(move.fromR, move.fromC, move.toR, move.toC);
+        } else {
+            // AI 패스
+            turn = turn === CHO ? HAN : CHO;
+        }
+        render();
+    }, 100);
 }
 
 // ─── 그리기 ─────────────────────────────────────────
@@ -542,13 +808,11 @@ canvas.width = W;
 canvas.height = H;
 
 function drawBoard() {
-    // 배경
     ctx.fillStyle = BOARD_BG;
     ctx.beginPath();
     ctx.roundRect(0, 0, W, H, 12);
     ctx.fill();
 
-    // 나무결 질감
     ctx.save();
     ctx.globalAlpha = 0.06;
     for (let i = 0; i < H; i += 3) {
@@ -560,14 +824,12 @@ function drawBoard() {
     ctx.strokeStyle = LINE_COLOR;
     ctx.lineWidth = 1.5;
 
-    // 가로선
     for (let r = 0; r < ROWS; r++) {
         const { y } = toPixel(r, 0);
         const { x: x0 } = toPixel(r, 0);
         const { x: x1 } = toPixel(r, COLS - 1);
         ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
     }
-    // 세로선
     for (let c = 0; c < COLS; c++) {
         const { x } = toPixel(0, c);
         const { y: y0 } = toPixel(0, c);
@@ -575,7 +837,6 @@ function drawBoard() {
         ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
     }
 
-    // 궁 대각선
     ctx.lineWidth = 1.2;
     const drawPalaceDiag = (r1, c1, r2, c2) => {
         const a = toPixel(r1, c1), b = toPixel(r2, c2);
@@ -586,7 +847,6 @@ function drawBoard() {
     drawPalaceDiag(7, 3, 9, 5);
     drawPalaceDiag(7, 5, 9, 3);
 
-    // 강 (楚河漢界)
     ctx.save();
     ctx.font = 'bold 22px serif';
     ctx.fillStyle = '#8B6914';
@@ -597,7 +857,6 @@ function drawBoard() {
     ctx.fillText('楚  河        漢  界', W / 2, midY);
     ctx.restore();
 
-    // 마지막 이동 표시
     if (lastMove) {
         ctx.save();
         ctx.globalAlpha = 0.3;
@@ -617,7 +876,6 @@ function drawPiece(r, c, piece, isSelected) {
     const col = COLORS[piece.side];
     const ch = CHAR_MAP[piece.side][piece.type];
 
-    // 그림자
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.25)';
     ctx.beginPath();
@@ -625,11 +883,9 @@ function drawPiece(r, c, piece, isSelected) {
     ctx.fill();
     ctx.restore();
 
-    // 기물 원형
     ctx.save();
     ctx.beginPath();
     ctx.arc(x, y, PIECE_R, 0, Math.PI * 2);
-    // 그라디언트
     const grad = ctx.createRadialGradient(x - 6, y - 6, 4, x, y, PIECE_R);
     grad.addColorStop(0, '#fff8e8');
     grad.addColorStop(0.5, '#f0d898');
@@ -637,12 +893,10 @@ function drawPiece(r, c, piece, isSelected) {
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // 테두리
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = col.stroke;
     ctx.stroke();
 
-    // 팔각형 안쪽 테두리
     ctx.beginPath();
     const innerR = PIECE_R - 5;
     for (let i = 0; i < 8; i++) {
@@ -659,7 +913,6 @@ function drawPiece(r, c, piece, isSelected) {
     ctx.stroke();
     ctx.globalAlpha = 1;
 
-    // 글자
     ctx.fillStyle = col.fill;
     ctx.font = `bold ${piece.type === 'general' ? 20 : 22}px serif`;
     ctx.textAlign = 'center';
@@ -667,7 +920,6 @@ function drawPiece(r, c, piece, isSelected) {
     ctx.fillText(ch, x, y + 1);
     ctx.restore();
 
-    // 선택 표시
     if (isSelected) {
         ctx.save();
         ctx.strokeStyle = '#f1c40f';
@@ -686,7 +938,6 @@ function drawValidMoves() {
         const { x, y } = toPixel(move.r, move.c);
         ctx.save();
         if (board[move.r][move.c]) {
-            // 잡을 수 있는 기물
             ctx.strokeStyle = 'rgba(231, 76, 60, 0.7)';
             ctx.lineWidth = 3;
             ctx.setLineDash([5, 3]);
@@ -718,13 +969,17 @@ function render() {
         }
     }
 
-    // UI 업데이트
     const turnName = turn === CHO ? '楚 (초)' : '漢 (한)';
     const turnColor = turn === CHO ? COLORS[CHO].stroke : COLORS[HAN].stroke;
-    document.getElementById('turn-indicator').textContent = `${turnName} 차례`;
+    let turnText = `${turnName} 차례`;
+    if (gameMode === 'ai') {
+        const aiSide = playerSide === CHO ? HAN : CHO;
+        if (turn === aiSide) turnText += ' [AI]';
+        else turnText += ' [나]';
+    }
+    document.getElementById('turn-indicator').textContent = turnText;
     document.getElementById('turn-indicator').style.color = turnColor;
 
-    // 잡은 기물 표시
     document.getElementById('han-captured').textContent =
         capturedBy[HAN].map(p => CHAR_MAP[CHO][p.type]).join(' ');
     document.getElementById('cho-captured').textContent =
@@ -733,7 +988,14 @@ function render() {
 
 // ─── 입력 처리 ──────────────────────────────────────
 canvas.addEventListener('click', (e) => {
-    if (gameOver) return;
+    if (gameOver || aiThinking) return;
+
+    // AI 모드에서 AI 턴이면 무시
+    if (gameMode === 'ai') {
+        const aiSide = playerSide === CHO ? HAN : CHO;
+        if (turn === aiSide) return;
+    }
+
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
     const scaleY = canvas.height / rect.height;
@@ -745,14 +1007,18 @@ canvas.addEventListener('click', (e) => {
     const { r, c } = pos;
 
     if (selected) {
-        // 이미 선택된 기물이 있음
         const move = validMoves.find(m => m.r === r && m.c === c);
         if (move) {
             executeMove(selected.r, selected.c, r, c);
             selected = null;
             validMoves = [];
+            render();
+            // AI 턴 시작
+            if (gameMode === 'ai' && !gameOver) {
+                setTimeout(doAITurn, 300);
+            }
+            return;
         } else if (board[r][c] && board[r][c].side === turn) {
-            // 같은 편 다른 기물 선택
             selected = { r, c };
             validMoves = getValidMoves(board[r][c], r, c);
         } else {
@@ -760,7 +1026,6 @@ canvas.addEventListener('click', (e) => {
             validMoves = [];
         }
     } else {
-        // 기물 선택
         if (board[r][c] && board[r][c].side === turn) {
             selected = { r, c };
             validMoves = getValidMoves(board[r][c], r, c);
@@ -781,15 +1046,16 @@ function executeMove(fromR, fromC, toR, toC) {
     board[fromR][fromC] = null;
     lastMove = { from: { r: fromR, c: fromC }, to: { r: toR, c: toC } };
 
-    // 턴 변경
     turn = turn === CHO ? HAN : CHO;
 
-    // 상태 확인
     const statusEl = document.getElementById('status');
     if (isInCheck(turn)) {
         if (!hasAnyLegalMove(turn)) {
             const winner = turn === CHO ? '漢 (한)' : '楚 (초)';
-            statusEl.textContent = `외통! ${winner} 승리!`;
+            const winMsg = gameMode === 'ai'
+                ? (turn === playerSide ? 'AI 승리! 다음에 다시 도전하세요.' : '축하합니다! 승리!')
+                : `외통! ${winner} 승리!`;
+            statusEl.textContent = winMsg;
             gameOver = true;
             return;
         }
@@ -797,17 +1063,19 @@ function executeMove(fromR, fromC, toR, toC) {
     } else if (isBikjang()) {
         statusEl.textContent = '빅장!';
     } else if (!hasAnyLegalMove(turn)) {
-        // 움직일 수 있는 수가 없음 (패스 가능하므로 별도 처리)
         statusEl.textContent = '이동 가능한 수가 없습니다. 한 수 쉬세요.';
     } else {
         statusEl.textContent = '';
     }
 }
 
-// 한 수 쉼 (패스)
+// ─── 패스 ───────────────────────────────────────────
 document.getElementById('pass-btn').addEventListener('click', () => {
-    if (gameOver) return;
-    // 장군 상태에서는 패스 불가
+    if (gameOver || aiThinking) return;
+    if (gameMode === 'ai') {
+        const aiSide = playerSide === CHO ? HAN : CHO;
+        if (turn === aiSide) return;
+    }
     if (isInCheck(turn)) {
         document.getElementById('status').textContent = '장군 상태에서는 쉴 수 없습니다!';
         return;
@@ -818,16 +1086,70 @@ document.getElementById('pass-btn').addEventListener('click', () => {
     validMoves = [];
     document.getElementById('status').textContent = '';
     render();
+    if (gameMode === 'ai' && !gameOver) {
+        setTimeout(doAITurn, 300);
+    }
 });
 
-// 새 게임
-document.getElementById('new-btn').addEventListener('click', () => {
+// ─── 모드/난이도 UI ─────────────────────────────────
+function updateModeUI() {
+    document.querySelectorAll('[data-mode]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.mode === gameMode);
+    });
+    document.querySelectorAll('[data-diff]').forEach(btn => {
+        btn.classList.toggle('active', parseInt(btn.dataset.diff) === aiDifficulty);
+    });
+    document.querySelectorAll('[data-side]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.side === playerSide);
+    });
+    const showAI = gameMode === 'ai';
+    document.getElementById('diff-label').style.display = showAI ? '' : 'none';
+    document.getElementById('diff-group').style.display = showAI ? '' : 'none';
+    document.getElementById('side-label').style.display = showAI ? '' : 'none';
+    document.getElementById('side-group').style.display = showAI ? '' : 'none';
+}
+
+document.querySelectorAll('[data-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        gameMode = btn.dataset.mode;
+        updateModeUI();
+        startNewGame();
+    });
+});
+
+document.querySelectorAll('[data-diff]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        aiDifficulty = parseInt(btn.dataset.diff);
+        updateModeUI();
+        startNewGame();
+    });
+});
+
+document.querySelectorAll('[data-side]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        playerSide = btn.dataset.side;
+        updateModeUI();
+        startNewGame();
+    });
+});
+
+function startNewGame() {
     initBoard();
     document.getElementById('status').textContent = '';
     render();
-});
+    // AI가 먼저 두는 경우
+    if (gameMode === 'ai') {
+        const aiSide = playerSide === CHO ? HAN : CHO;
+        if (turn === aiSide) {
+            setTimeout(doAITurn, 500);
+        }
+    }
+}
+
+document.getElementById('new-btn').addEventListener('click', startNewGame);
 
 // ─── 시작 ───────────────────────────────────────────
+updateModeUI();
 initBoard();
 render();
 </script>
