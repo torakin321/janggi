@@ -925,21 +925,36 @@ MOVE: [번호]`;
     const ollamaModel = document.getElementById('ollama-model').value || 'gemma3:27b';
 
     try {
-        const response = await fetch(`${ollamaUrl}/api/generate`, {
+        // Try /api/chat first (more widely supported), fall back to /api/generate
+        let response = await fetch(`${ollamaUrl}/api/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 model: ollamaModel,
-                prompt: prompt,
+                messages: [{ role: 'user', content: prompt }],
                 stream: false,
                 options: { temperature: 0.3, num_predict: 50 }
             })
         });
 
+        if (response.status === 404) {
+            // Fallback to /api/generate
+            response = await fetch(`${ollamaUrl}/api/generate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    model: ollamaModel,
+                    prompt: prompt,
+                    stream: false,
+                    options: { temperature: 0.3, num_predict: 50 }
+                })
+            });
+        }
+
         if (!response.ok) throw new Error(`Ollama 응답 오류: ${response.status}`);
 
         const data = await response.json();
-        const text = data.response || '';
+        const text = (data.message && data.message.content) || data.response || '';
 
         // "MOVE: 숫자" 패턴 추출
         const match = text.match(/MOVE:\s*(\d+)/);
