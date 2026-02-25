@@ -125,22 +125,12 @@
             <button class="btn active" data-mode="ai" id="mode-ai">AI 대전</button>
             <button class="btn" data-mode="human" id="mode-human">2인 대전</button>
         </div>
-        <span class="label" id="ai-type-label">AI 엔진:</span>
-        <div class="btn-group" id="ai-type-group">
-            <button class="btn active" data-aitype="builtin" id="aitype-builtin">기본</button>
-            <button class="btn" data-aitype="ollama" id="aitype-ollama">Ollama</button>
-        </div>
         <span class="label" id="diff-label">난이도:</span>
         <div class="btn-group" id="diff-group">
             <button class="btn" data-diff="1" id="diff-1">하</button>
             <button class="btn active" data-diff="2" id="diff-2">중</button>
             <button class="btn" data-diff="3" id="diff-3">상</button>
         </div>
-        <span class="label" id="ollama-label" style="display:none">모델:</span>
-        <input type="text" id="ollama-model" value="gemma3:27b" placeholder="모델명" style="display:none; padding:6px 12px; border:2px solid #e2b96f; background:#16213e; color:#e2b96f; border-radius:8px; font-size:14px; width:160px; font-family:inherit;">
-        <span class="label" id="ollama-url-label" style="display:none">URL:</span>
-        <input type="text" id="ollama-url" value="http://localhost:11434" placeholder="Ollama URL" style="display:none; padding:6px 12px; border:2px solid #e2b96f; background:#16213e; color:#e2b96f; border-radius:8px; font-size:14px; width:200px; font-family:inherit;">
-        <button id="ollama-test-btn" style="display:none; padding:6px 12px; border:2px solid #4CAF50; background:#1a3a1a; color:#4CAF50; border-radius:8px; font-size:13px; cursor:pointer; font-family:inherit;" onclick="testOllamaConnection()">연결 테스트</button>
         <span class="label" id="side-label">내 편:</span>
         <div class="btn-group" id="side-group">
             <button class="btn active" data-side="cho" id="side-cho">楚 (초)</button>
@@ -246,9 +236,6 @@ let aiThinking = false;
 let gameMode = 'ai';      // 'ai' | 'human'
 let aiDifficulty = 2;     // 1=하, 2=중, 3=상
 let playerSide = CHO;     // 플레이어가 조종하는 편
-let aiType = 'builtin';   // 'builtin' | 'ollama'
-let lastAiSource = '';    // 'ollama' | 'builtin-fallback' | 'builtin'
-let lastAiFallbackReason = '';  // reason for fallback
 
 // ─── 초기 배치 ──────────────────────────────────────
 function initBoard() {
@@ -799,281 +786,6 @@ function getAIMove(aiSide) {
     return bestMove;
 }
 
-// ─── Ollama AI ─────────────────────────────────────
-function boardToText(currentSide) {
-    const PIECE_CHARS = {
-        cho: { general: '楚', advisor: '士', elephant: '象', horse: '馬', chariot: '車', cannon: '包', soldier: '卒' },
-        han: { general: '漢', advisor: '仕', elephant: '相', horse: '馬', chariot: '車', cannon: '砲', soldier: '兵' }
-    };
-    let lines = ['   0  1  2  3  4  5  6  7  8'];
-    for (let r = 0; r < ROWS; r++) {
-        let row = r + ' ';
-        for (let c = 0; c < COLS; c++) {
-            const p = board[r][c];
-            if (p) {
-                const ch = PIECE_CHARS[p.side][p.type];
-                row += ` ${ch}`;
-            } else {
-                row += ' · ';
-            }
-        }
-        lines.push(row);
-    }
-    return lines.join('\n');
-}
-
-function movesToText(moves) {
-    const PIECE_NAMES = {
-        general: '장(將)', advisor: '사(士)', elephant: '상(象)',
-        horse: '마(馬)', chariot: '차(車)', cannon: '포(砲)', soldier: '졸/병'
-    };
-    return moves.map((m, i) => {
-        const piece = board[m.fromR][m.fromC];
-        const target = board[m.toR][m.toC];
-        const pName = PIECE_NAMES[piece.type];
-        const capture = target ? ` [${PIECE_NAMES[target.type]} 잡음]` : '';
-        return `${i}: ${pName} (${m.fromR},${m.fromC})→(${m.toR},${m.toC})${capture}`;
-    }).join('\n');
-}
-
-async function testOllamaConnection() {
-    const btn = document.getElementById('ollama-test-btn');
-    const ollamaUrl = document.getElementById('ollama-url').value || 'http://localhost:11434';
-    const ollamaModel = document.getElementById('ollama-model').value || 'gemma3:27b';
-    btn.textContent = '테스트 중...';
-    btn.style.borderColor = '#e2b96f';
-    btn.style.color = '#e2b96f';
-
-    try {
-        // Step 1: Test basic connectivity
-        const resp = await fetch(`${ollamaUrl}/api/tags`, {
-            method: 'GET',
-            signal: AbortSignal.timeout(5000)
-        });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        const models = (data.models || []).map(m => m.name);
-
-        if (models.length === 0) {
-            btn.textContent = '모델 없음!';
-            btn.style.borderColor = '#ff6b6b';
-            btn.style.color = '#ff6b6b';
-            alert(`Ollama 연결 성공! 하지만 설치된 모델이 없습니다.\n\n터미널에서 다음 명령어로 모델을 설치하세요:\n  ollama pull ${ollamaModel}`);
-            return;
-        }
-
-        const hasModel = models.some(m => m === ollamaModel || m.startsWith(ollamaModel.split(':')[0]));
-        if (!hasModel) {
-            btn.textContent = '모델 없음!';
-            btn.style.borderColor = '#ff6b6b';
-            btn.style.color = '#ff6b6b';
-            alert(`Ollama 연결 성공!\n\n설치된 모델: ${models.join(', ')}\n\n⚠ "${ollamaModel}" 모델이 없습니다.\n설치된 모델명으로 변경하거나, 터미널에서 설치하세요:\n  ollama pull ${ollamaModel}`);
-            return;
-        }
-
-        // Step 2: Test actual POST (same method as game play) to detect CORS preflight issues
-        let postOk = false;
-        let postError = '';
-        try {
-            const testResp = await fetch(`${ollamaUrl}/api/chat`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain' },
-                signal: AbortSignal.timeout(15000),
-                body: JSON.stringify({
-                    model: ollamaModel,
-                    messages: [{ role: 'user', content: 'Say OK' }],
-                    stream: false,
-                    options: { num_predict: 5 }
-                })
-            });
-            postOk = testResp.ok;
-            if (!postOk) postError = `HTTP ${testResp.status}`;
-        } catch (e) {
-            postError = e.message || 'POST request failed';
-        }
-
-        if (!postOk) {
-            btn.textContent = 'POST 실패!';
-            btn.style.borderColor = '#ff6b6b';
-            btn.style.color = '#ff6b6b';
-            alert(`Ollama 연결: 서버 확인 OK, 하지만 AI 요청(POST)이 실패했습니다.\n\n오류: ${postError}\n\n이 문제는 CORS 또는 Mixed Content(HTTPS→HTTP) 때문일 수 있습니다.\n\n해결 방법:\n1. OLLAMA_ORIGINS="*" 설정 후 Ollama 재시작\n2. HTTPS 사이트에서 http://localhost 호출이 차단될 수 있습니다.\n   브라우저 주소창에 직접 ${ollamaUrl} 로 접속이 되는지 확인하세요.`);
-            return;
-        }
-
-        btn.textContent = '연결 성공!';
-        btn.style.borderColor = '#4CAF50';
-        btn.style.color = '#4CAF50';
-        alert(`Ollama 연결 성공! (GET + POST 모두 OK)\n\n설치된 모델: ${models.join(', ')}\n✓ "${ollamaModel}" 사용 가능`);
-    } catch (err) {
-        btn.textContent = '연결 실패!';
-        btn.style.borderColor = '#ff6b6b';
-        btn.style.color = '#ff6b6b';
-        console.error('Ollama test error:', err);
-
-        if (err.message === 'Failed to fetch' || err.name === 'TypeError') {
-            alert(`Ollama 연결 실패 (CORS 또는 네트워크 오류)\n\n해결 방법:\n\n1. Ollama가 실행 중인지 확인\n2. CORS 허용을 위해 Ollama를 재시작:\n\n[Mac/Linux 터미널]\n  launchctl setenv OLLAMA_ORIGINS "*"\n  (Ollama 앱 재시작)\n  또는:\n  OLLAMA_ORIGINS="*" ollama serve\n\n[Windows PowerShell]\n  $env:OLLAMA_ORIGINS="*"\n  ollama serve\n\n3. URL이 올바른지 확인: ${ollamaUrl}`);
-        } else {
-            alert(`Ollama 연결 실패: ${err.message}\n\nURL: ${ollamaUrl}`);
-        }
-    } finally {
-        setTimeout(() => {
-            btn.textContent = '연결 테스트';
-            btn.style.borderColor = '#4CAF50';
-            btn.style.color = '#4CAF50';
-        }, 3000);
-    }
-}
-
-function showOllamaStatus(msg) {
-    const overlay = document.getElementById('thinking-overlay');
-    if (overlay) {
-        const span = overlay.querySelector('span');
-        if (span) span.textContent = msg;
-    }
-    console.warn(msg);
-}
-
-async function getOllamaMove(aiSide) {
-    const moves = getAllLegalMoves(aiSide);
-    if (moves.length === 0) return null;
-
-    const sideName = aiSide === CHO ? '楚(초)' : '漢(한)';
-    const enemyName = aiSide === CHO ? '漢(한)' : '楚(초)';
-    const boardText = boardToText(aiSide);
-    const movesText = movesToText(moves);
-
-    const prompt = `당신은 한국 장기(Janggi) 고수입니다. 현재 ${sideName} 편으로 두고 있습니다.
-
-## 현재 보드 상태
-${boardText}
-
-행(row)은 0~9, 열(col)은 0~8입니다.
-漢(한)은 위쪽(row 0~2 궁), 楚(초)는 아래쪽(row 7~9 궁)입니다.
-
-## 가능한 수 목록
-${movesText}
-
-## 지시사항
-- 위 목록에서 가장 강력한 수의 번호를 하나만 선택하세요.
-- 전략: 차(車)를 활용한 공격, 기물 잡기, 장군 위협, 중앙 제어를 우선시하세요.
-- 상대 기물을 잡을 수 있으면 적극적으로 잡으세요.
-- 반드시 아래 형식으로만 답변하세요:
-
-MOVE: [번호]`;
-
-    const ollamaUrl = document.getElementById('ollama-url').value || 'http://localhost:11434';
-    const ollamaModel = document.getElementById('ollama-model').value || 'gemma3:27b';
-
-    try {
-        // First check if Ollama is reachable at all
-        let reachable = false;
-        try {
-            const ping = await fetch(`${ollamaUrl}/api/tags`, {
-                method: 'GET',
-                signal: AbortSignal.timeout(3000)
-            });
-            reachable = ping.ok;
-        } catch (e) {
-            reachable = false;
-        }
-
-        if (!reachable) {
-            console.warn('Ollama 서버에 연결할 수 없습니다. 기본 AI로 대체합니다.');
-            showOllamaStatus('Ollama 연결 불가 - 기본 AI로 대체');
-            lastAiSource = 'builtin-fallback';
-            lastAiFallbackReason = 'サーバー接続不可';
-            return getAIMove(aiSide);
-        }
-
-        // Use text/plain to avoid CORS preflight (OPTIONS) when calling from HTTPS to HTTP localhost.
-        // Ollama parses the body as JSON regardless of Content-Type.
-        let response = await fetch(`${ollamaUrl}/api/chat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain' },
-            signal: AbortSignal.timeout(60000),
-            body: JSON.stringify({
-                model: ollamaModel,
-                messages: [{ role: 'user', content: prompt }],
-                stream: false,
-                options: { temperature: 0.3, num_predict: 50 }
-            })
-        });
-
-        if (response.status === 404) {
-            // Fallback to /api/generate
-            response = await fetch(`${ollamaUrl}/api/generate`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain' },
-                signal: AbortSignal.timeout(60000),
-                body: JSON.stringify({
-                    model: ollamaModel,
-                    prompt: prompt,
-                    stream: false,
-                    options: { temperature: 0.3, num_predict: 50 }
-                })
-            });
-        }
-
-        if (!response.ok) throw new Error(`Ollama 응답 오류: ${response.status}`);
-
-        const data = await response.json();
-        const text = (data.message && data.message.content) || data.response || '';
-
-        // "MOVE: 숫자" 패턴 추출
-        const match = text.match(/MOVE:\s*(\d+)/);
-        if (match) {
-            const idx = parseInt(match[1]);
-            if (idx >= 0 && idx < moves.length) {
-                lastAiSource = 'ollama';
-                return moves[idx];
-            }
-        }
-
-        // 패턴 실패 시 텍스트에서 첫 번째 숫자 추출 시도
-        const numMatch = text.match(/(\d+)/);
-        if (numMatch) {
-            const idx = parseInt(numMatch[1]);
-            if (idx >= 0 && idx < moves.length) {
-                lastAiSource = 'ollama';
-                return moves[idx];
-            }
-        }
-
-        // 파싱 실패 시 기본 AI로 폴백
-        console.warn('Ollama 응답 파싱 실패, 기본 AI로 대체:', text);
-        showOllamaStatus('Ollama 응답 파싱 실패 - 기본 AI로 대체');
-        lastAiSource = 'builtin-fallback';
-        lastAiFallbackReason = '応答パース失敗: ' + text.substring(0, 80);
-        return getAIMove(aiSide);
-    } catch (err) {
-        console.error('Ollama 연결 오류:', err);
-        const reason = err.message || 'Unknown error';
-        showOllamaStatus(`Ollama 오류: ${reason} - 기본 AI로 대체`);
-        lastAiSource = 'builtin-fallback';
-        lastAiFallbackReason = reason;
-        return getAIMove(aiSide);
-    }
-}
-
-function showAiSourceIndicator() {
-    const statusEl = document.getElementById('status');
-    if (!statusEl || gameOver) return;
-    const existing = statusEl.textContent;
-    let sourceText = '';
-    if (lastAiSource === 'ollama') {
-        sourceText = '[Ollama AI]';
-    } else if (lastAiSource === 'builtin-fallback') {
-        sourceText = lastAiFallbackReason
-            ? `[기본 AI - Ollama 실패: ${lastAiFallbackReason}]`
-            : '[기본 AI - Ollama 대체]';
-    } else if (lastAiSource === 'builtin') {
-        sourceText = '[기본 AI]';
-    }
-    if (sourceText) {
-        statusEl.textContent = existing ? `${existing} ${sourceText}` : sourceText;
-    }
-}
-
 // AI 턴 실행
 function doAITurn() {
     if (gameOver || gameMode !== 'ai') return;
@@ -1084,34 +796,20 @@ function doAITurn() {
     document.getElementById('thinking-overlay').classList.add('show');
     render();
 
-    if (aiType === 'ollama') {
-        getOllamaMove(aiSide).then(move => {
-            aiThinking = false;
-            document.getElementById('thinking-overlay').classList.remove('show');
-            if (move) {
-                executeMove(move.fromR, move.fromC, move.toR, move.toC);
-            } else {
-                turn = turn === CHO ? HAN : CHO;
-            }
-            showAiSourceIndicator();
-            render();
-        });
-    } else {
-        // 기본 AI: UI가 업데이트되도록 setTimeout 사용
-        setTimeout(() => {
-            lastAiSource = 'builtin';
-            const move = getAIMove(aiSide);
-            aiThinking = false;
-            document.getElementById('thinking-overlay').classList.remove('show');
-            if (move) {
-                executeMove(move.fromR, move.fromC, move.toR, move.toC);
-            } else {
-                turn = turn === CHO ? HAN : CHO;
-            }
-            showAiSourceIndicator();
-            render();
-        }, 100);
-    }
+    // UI가 업데이트되도록 setTimeout 사용
+    setTimeout(() => {
+        const move = getAIMove(aiSide);
+        aiThinking = false;
+        document.getElementById('thinking-overlay').classList.remove('show');
+
+        if (move) {
+            executeMove(move.fromR, move.fromC, move.toR, move.toC);
+        } else {
+            // AI 패스
+            turn = turn === CHO ? HAN : CHO;
+        }
+        render();
+    }, 100);
 }
 
 // ─── 그리기 ─────────────────────────────────────────
@@ -1409,9 +1107,6 @@ function updateModeUI() {
     document.querySelectorAll('[data-mode]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.mode === gameMode);
     });
-    document.querySelectorAll('[data-aitype]').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.aitype === aiType);
-    });
     document.querySelectorAll('[data-diff]').forEach(btn => {
         btn.classList.toggle('active', parseInt(btn.dataset.diff) === aiDifficulty);
     });
@@ -1419,17 +1114,8 @@ function updateModeUI() {
         btn.classList.toggle('active', btn.dataset.side === playerSide);
     });
     const showAI = gameMode === 'ai';
-    const showBuiltin = showAI && aiType === 'builtin';
-    const showOllama = showAI && aiType === 'ollama';
-    document.getElementById('ai-type-label').style.display = showAI ? '' : 'none';
-    document.getElementById('ai-type-group').style.display = showAI ? '' : 'none';
-    document.getElementById('diff-label').style.display = showBuiltin ? '' : 'none';
-    document.getElementById('diff-group').style.display = showBuiltin ? '' : 'none';
-    document.getElementById('ollama-label').style.display = showOllama ? '' : 'none';
-    document.getElementById('ollama-model').style.display = showOllama ? '' : 'none';
-    document.getElementById('ollama-url-label').style.display = showOllama ? '' : 'none';
-    document.getElementById('ollama-url').style.display = showOllama ? '' : 'none';
-    document.getElementById('ollama-test-btn').style.display = showOllama ? '' : 'none';
+    document.getElementById('diff-label').style.display = showAI ? '' : 'none';
+    document.getElementById('diff-group').style.display = showAI ? '' : 'none';
     document.getElementById('side-label').style.display = showAI ? '' : 'none';
     document.getElementById('side-group').style.display = showAI ? '' : 'none';
 }
@@ -1437,14 +1123,6 @@ function updateModeUI() {
 document.querySelectorAll('[data-mode]').forEach(btn => {
     btn.addEventListener('click', () => {
         gameMode = btn.dataset.mode;
-        updateModeUI();
-        startNewGame();
-    });
-});
-
-document.querySelectorAll('[data-aitype]').forEach(btn => {
-    btn.addEventListener('click', () => {
-        aiType = btn.dataset.aitype;
         updateModeUI();
         startNewGame();
     });
