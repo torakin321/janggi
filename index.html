@@ -130,6 +130,8 @@
             <button class="btn" data-diff="1" id="diff-1">하</button>
             <button class="btn active" data-diff="2" id="diff-2">중</button>
             <button class="btn" data-diff="3" id="diff-3">상</button>
+            <button class="btn" data-diff="4" id="diff-4">최상</button>
+            <button class="btn" data-diff="5" id="diff-5">지옥</button>
         </div>
         <span class="label" id="side-label">내 편:</span>
         <div class="btn-group" id="side-group">
@@ -544,7 +546,7 @@ function getAllLegalMoves(side) {
 }
 
 // ═══════════════════════════════════════════════════
-// ─── AI 엔진 ────────────────────────────────────────
+// ─── AI 엔진 (강화판) ─────────────────────────────────
 // ═══════════════════════════════════════════════════
 
 const PIECE_VALUE = {
@@ -557,8 +559,107 @@ const PIECE_VALUE = {
     soldier: 200
 };
 
-// 위치 보너스 테이블 (초(아래쪽) 기준, 한은 반전)
-// 졸/병: 전진할수록, 중앙일수록 좋음
+// ─── Zobrist 해싱 ────────────────────────────────────
+const ZOBRIST = {};
+(function initZobrist() {
+    const pieceTypes = Object.values(TYPES);
+    const sides = [CHO, HAN];
+    for (const side of sides) {
+        ZOBRIST[side] = {};
+        for (const type of pieceTypes) {
+            ZOBRIST[side][type] = [];
+            for (let r = 0; r < ROWS; r++) {
+                ZOBRIST[side][type][r] = [];
+                for (let c = 0; c < COLS; c++) {
+                    ZOBRIST[side][type][r][c] = (Math.random() * 0xFFFFFFFF) >>> 0;
+                }
+            }
+        }
+    }
+    ZOBRIST.turnKey = (Math.random() * 0xFFFFFFFF) >>> 0;
+})();
+
+function computeHash(currentTurnSide) {
+    let h = 0;
+    for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+            const p = board[r][c];
+            if (p) h ^= ZOBRIST[p.side][p.type][r][c];
+        }
+    }
+    if (currentTurnSide === HAN) h ^= ZOBRIST.turnKey;
+    return h;
+}
+
+// ─── 전치 테이블 ─────────────────────────────────────
+const TT_EXACT = 0, TT_ALPHA = 1, TT_BETA = 2;
+const TT_SIZE = 1 << 20; // ~1M entries
+const TT_MASK = TT_SIZE - 1;
+let transTable = new Array(TT_SIZE);
+
+function ttClear() { transTable = new Array(TT_SIZE); }
+
+function ttProbe(hash, depth, alpha, beta) {
+    const entry = transTable[hash & TT_MASK];
+    if (!entry || entry.hash !== hash || entry.depth < depth) return null;
+    if (entry.flag === TT_EXACT) return entry.score;
+    if (entry.flag === TT_ALPHA && entry.score <= alpha) return alpha;
+    if (entry.flag === TT_BETA && entry.score >= beta) return beta;
+    return null;
+}
+
+function ttStore(hash, depth, score, flag, bestMove) {
+    const idx = hash & TT_MASK;
+    const existing = transTable[idx];
+    // 항상 더 깊은 탐색 결과를 우선
+    if (existing && existing.hash === hash && existing.depth > depth) return;
+    transTable[idx] = { hash, depth, score, flag, bestMove };
+}
+
+function ttGetBestMove(hash) {
+    const entry = transTable[hash & TT_MASK];
+    if (entry && entry.hash === hash) return entry.bestMove;
+    return null;
+}
+
+// ─── 킬러 무브 & 히스토리 휴리스틱 ─────────────────────
+const MAX_DEPTH = 40;
+let killerMoves = [];
+let historyTable = {};
+
+function resetSearchTables() {
+    killerMoves = Array.from({ length: MAX_DEPTH }, () => [null, null]);
+    historyTable = {};
+}
+
+function addKillerMove(depth, move) {
+    if (!move) return;
+    const slot = killerMoves[depth];
+    if (slot[0] && slot[0].fromR === move.fromR && slot[0].fromC === move.fromC &&
+        slot[0].toR === move.toR && slot[0].toC === move.toC) return;
+    slot[1] = slot[0];
+    slot[0] = move;
+}
+
+function isKillerMove(depth, move) {
+    const slot = killerMoves[depth];
+    for (const km of slot) {
+        if (km && km.fromR === move.fromR && km.fromC === move.fromC &&
+            km.toR === move.toR && km.toC === move.toC) return true;
+    }
+    return false;
+}
+
+function historyKey(move) {
+    return (move.fromR * 9 + move.fromC) * 90 + (move.toR * 9 + move.toC);
+}
+
+function addHistory(move, depth) {
+    const key = historyKey(move);
+    historyTable[key] = (historyTable[key] || 0) + depth * depth;
+}
+
+// ─── 위치 보너스 테이블 ──────────────────────────────
 const SOLDIER_POS_CHO = [
     [  0,   0,   0,   0,   0,   0,   0,   0,   0],
     [  0,   0,   0,   0,   0,   0,   0,   0,   0],
@@ -572,7 +673,6 @@ const SOLDIER_POS_CHO = [
     [  0,   0,   0,   0,   0,   0,   0,   0,   0],
 ];
 
-// 마: 중앙 활동 유리
 const HORSE_POS = [
     [  0,  50,  75,  75,  75,  75,  75,  50,   0],
     [ 50, 100, 125, 125, 125, 125, 125, 100,  50],
@@ -586,7 +686,6 @@ const HORSE_POS = [
     [  0,  50,  75,  75,  75,  75,  75,  50,   0],
 ];
 
-// 차: 중앙 열과 진출한 위치가 좋음
 const CHARIOT_POS_CHO = [
     [ 50,  75,  75, 100, 125, 100,  75,  75,  50],
     [ 75, 100, 100, 125, 150, 125, 100, 100,  75],
@@ -600,7 +699,6 @@ const CHARIOT_POS_CHO = [
     [  0,  25,  25,  50,  50,  50,  25,  25,   0],
 ];
 
-// 포: 중앙 활동 유리, 초기 위치 부근이 좋음
 const CANNON_POS_CHO = [
     [ 25,  25,  50,  75, 100,  75,  50,  25,  25],
     [ 25,  50,  75, 100, 125, 100,  75,  50,  25],
@@ -612,6 +710,48 @@ const CANNON_POS_CHO = [
     [ 25,  75,  75,  75,  75,  75,  75,  75,  25],
     [  0,  25,  25,  50,  50,  50,  25,  25,   0],
     [  0,   0,  25,  50,  50,  50,  25,   0,   0],
+];
+
+// 상: 중앙 진출 유리
+const ELEPHANT_POS = [
+    [ 10,  20,  30,  10,   0,  10,  30,  20,  10],
+    [ 20,  50,  60,  30,  10,  30,  60,  50,  20],
+    [ 30,  60,  80,  60,  30,  60,  80,  60,  30],
+    [ 40,  70, 100,  80,  50,  80, 100,  70,  40],
+    [ 40,  70, 100, 100,  80, 100, 100,  70,  40],
+    [ 40,  70, 100, 100,  80, 100, 100,  70,  40],
+    [ 40,  70, 100,  80,  50,  80, 100,  70,  40],
+    [ 30,  60,  80,  60,  30,  60,  80,  60,  30],
+    [ 20,  50,  60,  30,  10,  30,  60,  50,  20],
+    [ 10,  20,  30,  10,   0,  10,  30,  20,  10],
+];
+
+// 장(궁): 중앙이 최적
+const GENERAL_POS_CHO = [
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,  -5,  10,  -5,   0,   0,   0],
+    [  0,   0,   0,   5,  20,   5,   0,   0,   0],
+    [  0,   0,   0,  10,   5,  10,   0,   0,   0],
+];
+
+// 사: 궁 중앙 선호
+const ADVISOR_POS_CHO = [
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,   0,   0,   0,   0,   0,   0],
+    [  0,   0,   0,  10,  20,  10,   0,   0,   0],
+    [  0,   0,   0,  20,  40,  20,   0,   0,   0],
+    [  0,   0,   0,  15,  10,  15,   0,   0,   0],
 ];
 
 function flipTable(table) {
@@ -635,155 +775,475 @@ function getPosBonus(piece, r, c) {
             const t = isCho ? CANNON_POS_CHO : flipTable(CANNON_POS_CHO);
             return t[r][c];
         }
+        case TYPES.ELEPHANT:
+            return ELEPHANT_POS[r][c];
+        case TYPES.GENERAL: {
+            const t = isCho ? GENERAL_POS_CHO : flipTable(GENERAL_POS_CHO);
+            return t[r][c];
+        }
+        case TYPES.ADVISOR: {
+            const t = isCho ? ADVISOR_POS_CHO : flipTable(ADVISOR_POS_CHO);
+            return t[r][c];
+        }
         default:
             return 0;
     }
 }
 
-// 평가 함수: aiSide 기준 점수 (양수 = AI 유리)
+// ─── 강화된 평가 함수 ────────────────────────────────
 function evaluate(aiSide) {
     const enemy = aiSide === CHO ? HAN : CHO;
     let score = 0;
+    let aiPieceCount = 0, enemyPieceCount = 0;
+    let aiMaterial = 0, enemyMaterial = 0;
+    let aiChariots = 0, enemyChariots = 0;
+    let aiCannons = 0, enemyCannons = 0;
 
-    let aiPieceCount = 0;
-    let enemyPieceCount = 0;
-
+    // 기물 가치 + 위치 보너스
     for (let r = 0; r < ROWS; r++) {
         for (let c = 0; c < COLS; c++) {
             const p = board[r][c];
             if (!p) continue;
-            const val = PIECE_VALUE[p.type] + getPosBonus(p, r, c);
+            const baseVal = PIECE_VALUE[p.type];
+            const posVal = getPosBonus(p, r, c);
+            const val = baseVal + posVal;
             if (p.side === aiSide) {
                 score += val;
                 aiPieceCount++;
+                aiMaterial += baseVal;
+                if (p.type === TYPES.CHARIOT) aiChariots++;
+                if (p.type === TYPES.CANNON) aiCannons++;
             } else {
                 score -= val;
                 enemyPieceCount++;
+                enemyMaterial += baseVal;
+                if (p.type === TYPES.CHARIOT) enemyChariots++;
+                if (p.type === TYPES.CANNON) enemyCannons++;
             }
         }
     }
 
-    // 장군 보너스 (5배 강화)
-    if (isInCheck(enemy)) score += 600;
-    if (isInCheck(aiSide)) score -= 600;
+    // 장군(체크) 보너스
+    if (isInCheck(enemy)) score += 800;
+    if (isInCheck(aiSide)) score -= 800;
 
     // 기물 수 우위 보너스
-    score += (aiPieceCount - enemyPieceCount) * 50;
+    score += (aiPieceCount - enemyPieceCount) * 60;
+
+    // ─── 궁 안전도 ───
+    const aiGen = findGeneral(aiSide);
+    const enemyGen = findGeneral(enemy);
+
+    if (aiGen) {
+        // 궁 주변 아군 기물 보너스 (수비)
+        let defenders = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+            for (let dc = -1; dc <= 1; dc++) {
+                if (dr === 0 && dc === 0) continue;
+                const nr = aiGen.r + dr, nc = aiGen.c + dc;
+                if (onBoard(nr, nc) && board[nr][nc] && board[nr][nc].side === aiSide) {
+                    defenders++;
+                }
+            }
+        }
+        score += defenders * 40;
+    }
+
+    if (enemyGen) {
+        let defenders = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+            for (let dc = -1; dc <= 1; dc++) {
+                if (dr === 0 && dc === 0) continue;
+                const nr = enemyGen.r + dr, nc = enemyGen.c + dc;
+                if (onBoard(nr, nc) && board[nr][nc] && board[nr][nc].side === enemy) {
+                    defenders++;
+                }
+            }
+        }
+        score -= defenders * 40;
+    }
+
+    // ─── 기물 협동 보너스 ───
+    // 차+포 조합 보너스
+    score += aiChariots * aiCannons * 30;
+    score -= enemyChariots * enemyCannons * 30;
+
+    // ─── 종반 가속: 기물 우위 시 상대 궁 접근 보너스 ───
+    if (aiMaterial > enemyMaterial + 500 && enemyGen) {
+        // AI가 기물 우세할 때 상대 궁에 가까이 가도록 유도
+        if (aiGen) {
+            const dist = Math.abs(aiGen.r - enemyGen.r) + Math.abs(aiGen.c - enemyGen.c);
+            score += (20 - dist) * 15;
+        }
+    }
+
+    // ─── 빅장 감지 페널티 ───
+    if (isBikjang()) {
+        // 기물 우세한 쪽에 불리
+        if (aiMaterial > enemyMaterial) score -= 500;
+        else if (aiMaterial < enemyMaterial) score += 500;
+    }
 
     return score;
 }
 
-// 이동 정렬 (좋은 수를 먼저 탐색하여 알파-베타 효율 향상)
-function scoreMoveForOrdering(move) {
+// ─── 이동 정렬 (강화판) ──────────────────────────────
+function scoreMoveForOrdering(move, depth, ttMove) {
     let s = 0;
+
+    // TT 최선 수 최우선
+    if (ttMove && move.fromR === ttMove.fromR && move.fromC === ttMove.fromC &&
+        move.toR === ttMove.toR && move.toC === ttMove.toC) {
+        return 1000000;
+    }
+
     const target = board[move.toR][move.toC];
     if (target) {
-        // 잡기: MVV-LVA (Most Valuable Victim - Least Valuable Attacker)
-        s += PIECE_VALUE[target.type] * 10 - PIECE_VALUE[board[move.fromR][move.fromC].type];
+        // MVV-LVA
+        s += 100000 + PIECE_VALUE[target.type] * 10 - PIECE_VALUE[board[move.fromR][move.fromC].type];
+    } else {
+        // 킬러 무브
+        if (depth < MAX_DEPTH && isKillerMove(depth, move)) {
+            s += 90000;
+        }
+        // 히스토리 휴리스틱
+        s += (historyTable[historyKey(move)] || 0);
     }
+
     // 중앙 이동 보너스
-    s += (4 - Math.abs(move.toC - 4)) * 2;
+    s += (4 - Math.abs(move.toC - 4)) * 3;
     return s;
 }
 
-function sortMoves(moves) {
-    return moves.sort((a, b) => scoreMoveForOrdering(b) - scoreMoveForOrdering(a));
+function sortMoves(moves, depth, ttMove) {
+    const scored = moves.map(m => ({ move: m, score: scoreMoveForOrdering(m, depth, ttMove) }));
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map(s => s.move);
 }
 
-// 미니맥스 + 알파-베타 가지치기
-function minimax(depth, alpha, beta, isMaximizing, aiSide) {
-    if (depth === 0) return evaluate(aiSide);
+// ─── SEE (Static Exchange Evaluation) 간이판 ──────────
+function seeCapture(toR, toC, attackerValue, side) {
+    // 간이 SEE: 잡는 기물 가치 - 잡히는 위험
+    const target = board[toR][toC];
+    if (!target) return 0;
+    return PIECE_VALUE[target.type] - attackerValue / 4;
+}
 
-    const currentSide = isMaximizing ? aiSide : (aiSide === CHO ? HAN : CHO);
+// ─── 정지 탐색 (Quiescence Search) ───────────────────
+let nodesSearched = 0;
+let searchAborted = false;
+let searchDeadline = 0;
 
-    // 장군이 없으면 게임 종료
+function quiescence(alpha, beta, aiSide, currentSide, qDepth) {
+    nodesSearched++;
+
+    // 시간 제한 확인 (매 4096 노드마다)
+    if ((nodesSearched & 4095) === 0 && searchDeadline > 0) {
+        if (performance.now() >= searchDeadline) {
+            searchAborted = true;
+            return 0;
+        }
+    }
+
+    const standPat = (currentSide === aiSide) ? evaluate(aiSide) : -evaluate(aiSide);
+
+    if (qDepth <= 0) return standPat;
+
+    if (standPat >= beta) return beta;
+    if (standPat > alpha) alpha = standPat;
+
+    // 잡기 수만 탐색
+    const moves = getAllLegalMoves(currentSide);
+    const captureMoves = moves.filter(m => board[m.toR][m.toC] !== null);
+
+    // MVV-LVA 정렬
+    captureMoves.sort((a, b) => {
+        const aVal = PIECE_VALUE[board[a.toR][a.toC].type];
+        const bVal = PIECE_VALUE[board[b.toR][b.toC].type];
+        return bVal - aVal;
+    });
+
+    const nextSide = currentSide === CHO ? HAN : CHO;
+
+    for (const move of captureMoves) {
+        if (searchAborted) return 0;
+
+        const piece = board[move.fromR][move.fromC];
+        const captured = board[move.toR][move.toC];
+
+        // Delta pruning: 잡아도 alpha에 도달 못하면 스킵
+        if (standPat + PIECE_VALUE[captured.type] + 200 < alpha) continue;
+
+        board[move.toR][move.toC] = piece;
+        board[move.fromR][move.fromC] = null;
+
+        const score = -quiescence(-beta, -alpha, aiSide, nextSide, qDepth - 1);
+
+        board[move.fromR][move.fromC] = piece;
+        board[move.toR][move.toC] = captured;
+
+        if (score >= beta) return beta;
+        if (score > alpha) alpha = score;
+    }
+
+    return alpha;
+}
+
+// ─── NegaMax + Alpha-Beta + TT + Null Move + LMR ─────
+function negamax(depth, alpha, beta, aiSide, currentSide, ply, allowNull) {
+    nodesSearched++;
+
+    if (searchAborted) return 0;
+    if ((nodesSearched & 4095) === 0 && searchDeadline > 0) {
+        if (performance.now() >= searchDeadline) {
+            searchAborted = true;
+            return 0;
+        }
+    }
+
+    const isAI = currentSide === aiSide;
+    const enemy = currentSide === CHO ? HAN : CHO;
+    const inCheck = isInCheck(currentSide);
+
+    // 체크 확장: 체크 상태면 depth +1
+    let effectiveDepth = depth;
+    if (inCheck && depth < 2) effectiveDepth++;
+
+    // 기본 종료 조건
+    if (effectiveDepth <= 0) {
+        return quiescence(alpha, beta, aiSide, currentSide, 6);
+    }
+
+    // 장군 없으면 패배
     if (!findGeneral(currentSide)) {
-        return isMaximizing ? -99999 + (10 - depth) : 99999 - (10 - depth);
+        return -99999 + ply;
+    }
+
+    // 전치 테이블 조회
+    const hash = computeHash(currentSide);
+    const ttScore = ttProbe(hash, effectiveDepth, alpha, beta);
+    if (ttScore !== null && ply > 0) return ttScore;
+    const ttMove = ttGetBestMove(hash);
+
+    // ─── Null Move Pruning ───
+    // 체크 상태가 아니고 기물이 충분할 때만
+    if (allowNull && !inCheck && effectiveDepth >= 3 && ply > 0) {
+        // 기물이 충분한지 확인 (졸/장만 남으면 안 됨)
+        let hasMajorPiece = false;
+        for (let r = 0; r < ROWS && !hasMajorPiece; r++) {
+            for (let c = 0; c < COLS && !hasMajorPiece; c++) {
+                const p = board[r][c];
+                if (p && p.side === currentSide && p.type !== TYPES.GENERAL &&
+                    p.type !== TYPES.SOLDIER && p.type !== TYPES.ADVISOR) {
+                    hasMajorPiece = true;
+                }
+            }
+        }
+
+        if (hasMajorPiece) {
+            const R = effectiveDepth >= 6 ? 3 : 2;
+            const nullScore = -negamax(effectiveDepth - 1 - R, -beta, -beta + 1, aiSide, enemy, ply + 1, false);
+            if (searchAborted) return 0;
+            if (nullScore >= beta) return beta;
+        }
     }
 
     let moves = getAllLegalMoves(currentSide);
     if (moves.length === 0) {
-        // 이동 불가 - 장기에서는 패스 가능, 하지만 장군 상태면 패배
-        if (isInCheck(currentSide)) {
-            return isMaximizing ? -99999 + (10 - depth) : 99999 - (10 - depth);
-        }
-        return evaluate(aiSide); // 패스 상황
+        if (inCheck) return -99999 + ply;
+        return quiescence(alpha, beta, aiSide, currentSide, 6);
     }
 
-    moves = sortMoves(moves);
+    moves = sortMoves(moves, ply, ttMove);
 
-    if (isMaximizing) {
-        let maxEval = -Infinity;
-        for (const move of moves) {
-            const piece = board[move.fromR][move.fromC];
-            const captured = board[move.toR][move.toC];
-            board[move.toR][move.toC] = piece;
-            board[move.fromR][move.fromC] = null;
-
-            const ev = minimax(depth - 1, alpha, beta, false, aiSide);
-
-            board[move.fromR][move.fromC] = piece;
-            board[move.toR][move.toC] = captured;
-
-            maxEval = Math.max(maxEval, ev);
-            alpha = Math.max(alpha, ev);
-            if (beta <= alpha) break;
-        }
-        return maxEval;
-    } else {
-        let minEval = Infinity;
-        for (const move of moves) {
-            const piece = board[move.fromR][move.fromC];
-            const captured = board[move.toR][move.toC];
-            board[move.toR][move.toC] = piece;
-            board[move.fromR][move.fromC] = null;
-
-            const ev = minimax(depth - 1, alpha, beta, true, aiSide);
-
-            board[move.fromR][move.fromC] = piece;
-            board[move.toR][move.toC] = captured;
-
-            minEval = Math.min(minEval, ev);
-            beta = Math.min(beta, ev);
-            if (beta <= alpha) break;
-        }
-        return minEval;
-    }
-}
-
-function getAIMove(aiSide) {
-    const depthMap = { 1: 3, 2: 5, 3: 7 };
-    const depth = depthMap[aiDifficulty] || 5;
-
-    let moves = getAllLegalMoves(aiSide);
-    if (moves.length === 0) return null;
-
-    moves = sortMoves(moves);
-
-    let bestMove = moves[0];
     let bestScore = -Infinity;
+    let bestMove = moves[0];
+    let ttFlag = TT_ALPHA;
+    let movesSearched = 0;
 
     for (const move of moves) {
+        if (searchAborted) return 0;
+
         const piece = board[move.fromR][move.fromC];
         const captured = board[move.toR][move.toC];
         board[move.toR][move.toC] = piece;
         board[move.fromR][move.fromC] = null;
 
-        const score = minimax(depth - 1, -Infinity, Infinity, false, aiSide);
+        let score;
+
+        // ─── Late Move Reduction (LMR) ───
+        if (movesSearched >= 4 && effectiveDepth >= 3 && !captured && !inCheck &&
+            !isInCheck(enemy)) {
+            // 축소 탐색
+            const reduction = movesSearched >= 8 ? 2 : 1;
+            score = -negamax(effectiveDepth - 1 - reduction, -alpha - 1, -alpha, aiSide, enemy, ply + 1, true);
+
+            // 축소 탐색이 alpha를 넘으면 풀 탐색
+            if (!searchAborted && score > alpha) {
+                score = -negamax(effectiveDepth - 1, -beta, -alpha, aiSide, enemy, ply + 1, true);
+            }
+        }
+        // PVS (Principal Variation Search)
+        else if (movesSearched > 0) {
+            score = -negamax(effectiveDepth - 1, -alpha - 1, -alpha, aiSide, enemy, ply + 1, true);
+            if (!searchAborted && score > alpha && score < beta) {
+                score = -negamax(effectiveDepth - 1, -beta, -alpha, aiSide, enemy, ply + 1, true);
+            }
+        } else {
+            score = -negamax(effectiveDepth - 1, -beta, -alpha, aiSide, enemy, ply + 1, true);
+        }
 
         board[move.fromR][move.fromC] = piece;
         board[move.toR][move.toC] = captured;
 
-        // 난이도 하: 약간의 랜덤성 추가 (축소하여 실력 강화)
-        const noise = aiDifficulty === 1 ? (Math.random() - 0.5) * 40 : 0;
+        if (searchAborted) return 0;
 
-        if (score + noise > bestScore) {
-            bestScore = score + noise;
+        movesSearched++;
+
+        if (score > bestScore) {
+            bestScore = score;
             bestMove = move;
+        }
+
+        if (score > alpha) {
+            alpha = score;
+            ttFlag = TT_EXACT;
+
+            if (score >= beta) {
+                ttStore(hash, effectiveDepth, beta, TT_BETA, bestMove);
+                // 킬러 & 히스토리 업데이트 (비잡기 수만)
+                if (!captured) {
+                    addKillerMove(ply, move);
+                    addHistory(move, effectiveDepth);
+                }
+                return beta;
+            }
+        }
+    }
+
+    ttStore(hash, effectiveDepth, bestScore, ttFlag, bestMove);
+    return bestScore;
+}
+
+// ─── 반복 심화 탐색 (Iterative Deepening) ───────────────
+function iterativeDeepening(aiSide, maxDepth, timeLimit) {
+    resetSearchTables();
+    ttClear();
+    nodesSearched = 0;
+    searchAborted = false;
+    searchDeadline = timeLimit > 0 ? performance.now() + timeLimit : 0;
+
+    let moves = getAllLegalMoves(aiSide);
+    if (moves.length === 0) return null;
+    if (moves.length === 1) return moves[0]; // 수가 하나뿐이면 바로 반환
+
+    let bestMove = moves[0];
+    let bestScore = -Infinity;
+
+    for (let depth = 1; depth <= maxDepth; depth++) {
+        if (searchAborted) break;
+
+        const hash = computeHash(aiSide);
+        const ttBest = ttGetBestMove(hash);
+        moves = sortMoves(moves, 0, ttBest);
+
+        let currentBest = moves[0];
+        let currentBestScore = -Infinity;
+        let alpha = -Infinity;
+        const beta = Infinity;
+        const enemy = aiSide === CHO ? HAN : CHO;
+
+        for (const move of moves) {
+            if (searchAborted) break;
+
+            const piece = board[move.fromR][move.fromC];
+            const captured = board[move.toR][move.toC];
+            board[move.toR][move.toC] = piece;
+            board[move.fromR][move.fromC] = null;
+
+            const score = -negamax(depth - 1, -beta, -alpha, aiSide, enemy, 1, true);
+
+            board[move.fromR][move.fromC] = piece;
+            board[move.toR][move.toC] = captured;
+
+            if (searchAborted) break;
+
+            if (score > currentBestScore) {
+                currentBestScore = score;
+                currentBest = move;
+            }
+            if (score > alpha) alpha = score;
+        }
+
+        if (!searchAborted) {
+            bestMove = currentBest;
+            bestScore = currentBestScore;
+            // 외통 발견 시 즉시 반환
+            if (bestScore >= 90000) break;
         }
     }
 
     return bestMove;
+}
+
+// ─── AI 수 결정 ──────────────────────────────────────
+function getAIMove(aiSide) {
+    // 난이도별 설정
+    // 1=하: depth 3, 노이즈
+    // 2=중: depth 5
+    // 3=상: depth 7 + TT + 킬러
+    // 4=최상: 반복심화 depth 12, 시간제한 5초
+    // 5=지옥: 반복심화 depth 20, 시간제한 15초
+
+    if (aiDifficulty <= 2) {
+        // 하/중: 기존 방식 (단순 negamax)
+        const depthMap = { 1: 3, 2: 5 };
+        const depth = depthMap[aiDifficulty] || 5;
+        resetSearchTables();
+        nodesSearched = 0;
+        searchAborted = false;
+        searchDeadline = 0;
+
+        let moves = getAllLegalMoves(aiSide);
+        if (moves.length === 0) return null;
+        moves = sortMoves(moves, 0, null);
+
+        let bestMove = moves[0];
+        let bestScore = -Infinity;
+        const enemy = aiSide === CHO ? HAN : CHO;
+
+        for (const move of moves) {
+            const piece = board[move.fromR][move.fromC];
+            const captured = board[move.toR][move.toC];
+            board[move.toR][move.toC] = piece;
+            board[move.fromR][move.fromC] = null;
+
+            const score = -negamax(depth - 1, -Infinity, -bestScore, aiSide, enemy, 1, false);
+
+            board[move.fromR][move.fromC] = piece;
+            board[move.toR][move.toC] = captured;
+
+            const noise = aiDifficulty === 1 ? (Math.random() - 0.5) * 40 : 0;
+            if (score + noise > bestScore) {
+                bestScore = score + noise;
+                bestMove = move;
+            }
+        }
+        return bestMove;
+    }
+
+    if (aiDifficulty === 3) {
+        // 상: 반복심화 depth 8, 시간제한 3초
+        return iterativeDeepening(aiSide, 8, 3000);
+    }
+
+    if (aiDifficulty === 4) {
+        // 최상: 반복심화 depth 14, 시간제한 8초
+        return iterativeDeepening(aiSide, 14, 8000);
+    }
+
+    // 지옥: 반복심화 depth 20, 시간제한 20초
+    return iterativeDeepening(aiSide, 20, 20000);
 }
 
 // AI 턴 실행
@@ -796,9 +1256,16 @@ function doAITurn() {
     document.getElementById('thinking-overlay').classList.add('show');
     render();
 
+    // 난이도 정보 표시
+    const diffNames = { 1: '하', 2: '중', 3: '상', 4: '최상', 5: '지옥' };
+    const thinkingText = document.querySelector('#thinking-overlay span');
+    thinkingText.innerHTML = `AI 생각 중 [${diffNames[aiDifficulty]}]<span class="thinking-dots"></span>`;
+
     // UI가 업데이트되도록 setTimeout 사용
     setTimeout(() => {
+        const startTime = performance.now();
         const move = getAIMove(aiSide);
+        const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
         aiThinking = false;
         document.getElementById('thinking-overlay').classList.remove('show');
 
