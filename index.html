@@ -137,7 +137,7 @@
             <button class="btn" data-diff="3" id="diff-3">상</button>
         </div>
         <span class="label" id="ollama-label" style="display:none">모델:</span>
-        <input type="text" id="ollama-model" value="gemma3:27b" placeholder="모델명" style="display:none; padding:6px 12px; border:2px solid #e2b96f; background:#16213e; color:#e2b96f; border-radius:8px; font-size:14px; width:160px; font-family:inherit;">
+        <input type="text" id="ollama-model" value="qwen3:4b" placeholder="모델명" style="display:none; padding:6px 12px; border:2px solid #e2b96f; background:#16213e; color:#e2b96f; border-radius:8px; font-size:14px; width:160px; font-family:inherit;">
         <span class="label" id="ollama-url-label" style="display:none">URL:</span>
         <input type="text" id="ollama-url" value="http://localhost:11434" placeholder="Ollama URL" style="display:none; padding:6px 12px; border:2px solid #e2b96f; background:#16213e; color:#e2b96f; border-radius:8px; font-size:14px; width:200px; font-family:inherit;">
         <span class="label" id="side-label">내 편:</span>
@@ -861,7 +861,7 @@ ${movesText}
 MOVE: [번호]`;
 
     const ollamaUrl = document.getElementById('ollama-url').value || 'http://localhost:11434';
-    const ollamaModel = document.getElementById('ollama-model').value || 'gemma3:27b';
+    const ollamaModel = document.getElementById('ollama-model').value || 'qwen3:4b';
 
     try {
         const response = await fetch(`${ollamaUrl}/api/generate`, {
