@@ -248,6 +248,7 @@ let aiDifficulty = 2;     // 1=하, 2=중, 3=상
 let playerSide = CHO;     // 플레이어가 조종하는 편
 let aiType = 'builtin';   // 'builtin' | 'ollama'
 let lastAiSource = '';    // 'ollama' | 'builtin-fallback' | 'builtin'
+let lastAiFallbackReason = '';  // reason for fallback
 
 // ─── 초기 배치 ──────────────────────────────────────
 function initBoard() {
@@ -870,10 +871,39 @@ async function testOllamaConnection() {
             return;
         }
 
+        // Step 2: Test actual POST (same method as game play) to detect CORS preflight issues
+        let postOk = false;
+        let postError = '';
+        try {
+            const testResp = await fetch(`${ollamaUrl}/api/chat`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain' },
+                signal: AbortSignal.timeout(15000),
+                body: JSON.stringify({
+                    model: ollamaModel,
+                    messages: [{ role: 'user', content: 'Say OK' }],
+                    stream: false,
+                    options: { num_predict: 5 }
+                })
+            });
+            postOk = testResp.ok;
+            if (!postOk) postError = `HTTP ${testResp.status}`;
+        } catch (e) {
+            postError = e.message || 'POST request failed';
+        }
+
+        if (!postOk) {
+            btn.textContent = 'POST 실패!';
+            btn.style.borderColor = '#ff6b6b';
+            btn.style.color = '#ff6b6b';
+            alert(`Ollama 연결: 서버 확인 OK, 하지만 AI 요청(POST)이 실패했습니다.\n\n오류: ${postError}\n\n이 문제는 CORS 또는 Mixed Content(HTTPS→HTTP) 때문일 수 있습니다.\n\n해결 방법:\n1. OLLAMA_ORIGINS="*" 설정 후 Ollama 재시작\n2. HTTPS 사이트에서 http://localhost 호출이 차단될 수 있습니다.\n   브라우저 주소창에 직접 ${ollamaUrl} 로 접속이 되는지 확인하세요.`);
+            return;
+        }
+
         btn.textContent = '연결 성공!';
         btn.style.borderColor = '#4CAF50';
         btn.style.color = '#4CAF50';
-        alert(`Ollama 연결 성공!\n\n설치된 모델: ${models.join(', ')}\n✓ "${ollamaModel}" 사용 가능`);
+        alert(`Ollama 연결 성공! (GET + POST 모두 OK)\n\n설치된 모델: ${models.join(', ')}\n✓ "${ollamaModel}" 사용 가능`);
     } catch (err) {
         btn.textContent = '연결 실패!';
         btn.style.borderColor = '#ff6b6b';
@@ -951,14 +981,16 @@ MOVE: [번호]`;
             console.warn('Ollama 서버에 연결할 수 없습니다. 기본 AI로 대체합니다.');
             showOllamaStatus('Ollama 연결 불가 - 기본 AI로 대체');
             lastAiSource = 'builtin-fallback';
+            lastAiFallbackReason = 'サーバー接続不可';
             return getAIMove(aiSide);
         }
 
-        // Try /api/chat first (more widely supported), fall back to /api/generate
+        // Use text/plain to avoid CORS preflight (OPTIONS) when calling from HTTPS to HTTP localhost.
+        // Ollama parses the body as JSON regardless of Content-Type.
         let response = await fetch(`${ollamaUrl}/api/chat`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: AbortSignal.timeout(30000),
+            headers: { 'Content-Type': 'text/plain' },
+            signal: AbortSignal.timeout(60000),
             body: JSON.stringify({
                 model: ollamaModel,
                 messages: [{ role: 'user', content: prompt }],
@@ -971,8 +1003,8 @@ MOVE: [번호]`;
             // Fallback to /api/generate
             response = await fetch(`${ollamaUrl}/api/generate`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: AbortSignal.timeout(30000),
+                headers: { 'Content-Type': 'text/plain' },
+                signal: AbortSignal.timeout(60000),
                 body: JSON.stringify({
                     model: ollamaModel,
                     prompt: prompt,
@@ -1009,12 +1041,16 @@ MOVE: [번호]`;
 
         // 파싱 실패 시 기본 AI로 폴백
         console.warn('Ollama 응답 파싱 실패, 기본 AI로 대체:', text);
+        showOllamaStatus('Ollama 응답 파싱 실패 - 기본 AI로 대체');
         lastAiSource = 'builtin-fallback';
+        lastAiFallbackReason = '応答パース失敗: ' + text.substring(0, 80);
         return getAIMove(aiSide);
     } catch (err) {
         console.error('Ollama 연결 오류:', err);
-        showOllamaStatus('Ollama 오류 - 기본 AI로 대체');
+        const reason = err.message || 'Unknown error';
+        showOllamaStatus(`Ollama 오류: ${reason} - 기본 AI로 대체`);
         lastAiSource = 'builtin-fallback';
+        lastAiFallbackReason = reason;
         return getAIMove(aiSide);
     }
 }
@@ -1027,7 +1063,9 @@ function showAiSourceIndicator() {
     if (lastAiSource === 'ollama') {
         sourceText = '[Ollama AI]';
     } else if (lastAiSource === 'builtin-fallback') {
-        sourceText = '[기본 AI - Ollama 대체]';
+        sourceText = lastAiFallbackReason
+            ? `[기본 AI - Ollama 실패: ${lastAiFallbackReason}]`
+            : '[기본 AI - Ollama 대체]';
     } else if (lastAiSource === 'builtin') {
         sourceText = '[기본 AI]';
     }
