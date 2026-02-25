@@ -247,6 +247,7 @@ let gameMode = 'ai';      // 'ai' | 'human'
 let aiDifficulty = 2;     // 1=하, 2=중, 3=상
 let playerSide = CHO;     // 플레이어가 조종하는 편
 let aiType = 'builtin';   // 'builtin' | 'ollama'
+let lastAiSource = '';    // 'ollama' | 'builtin-fallback' | 'builtin'
 
 // ─── 초기 배치 ──────────────────────────────────────
 function initBoard() {
@@ -949,6 +950,7 @@ MOVE: [번호]`;
         if (!reachable) {
             console.warn('Ollama 서버에 연결할 수 없습니다. 기본 AI로 대체합니다.');
             showOllamaStatus('Ollama 연결 불가 - 기본 AI로 대체');
+            lastAiSource = 'builtin-fallback';
             return getAIMove(aiSide);
         }
 
@@ -990,6 +992,7 @@ MOVE: [번호]`;
         if (match) {
             const idx = parseInt(match[1]);
             if (idx >= 0 && idx < moves.length) {
+                lastAiSource = 'ollama';
                 return moves[idx];
             }
         }
@@ -999,17 +1002,37 @@ MOVE: [번호]`;
         if (numMatch) {
             const idx = parseInt(numMatch[1]);
             if (idx >= 0 && idx < moves.length) {
+                lastAiSource = 'ollama';
                 return moves[idx];
             }
         }
 
         // 파싱 실패 시 기본 AI로 폴백
         console.warn('Ollama 응답 파싱 실패, 기본 AI로 대체:', text);
+        lastAiSource = 'builtin-fallback';
         return getAIMove(aiSide);
     } catch (err) {
         console.error('Ollama 연결 오류:', err);
         showOllamaStatus('Ollama 오류 - 기본 AI로 대체');
+        lastAiSource = 'builtin-fallback';
         return getAIMove(aiSide);
+    }
+}
+
+function showAiSourceIndicator() {
+    const statusEl = document.getElementById('status');
+    if (!statusEl || gameOver) return;
+    const existing = statusEl.textContent;
+    let sourceText = '';
+    if (lastAiSource === 'ollama') {
+        sourceText = '[Ollama AI]';
+    } else if (lastAiSource === 'builtin-fallback') {
+        sourceText = '[기본 AI - Ollama 대체]';
+    } else if (lastAiSource === 'builtin') {
+        sourceText = '[기본 AI]';
+    }
+    if (sourceText) {
+        statusEl.textContent = existing ? `${existing} ${sourceText}` : sourceText;
     }
 }
 
@@ -1032,11 +1055,13 @@ function doAITurn() {
             } else {
                 turn = turn === CHO ? HAN : CHO;
             }
+            showAiSourceIndicator();
             render();
         });
     } else {
         // 기본 AI: UI가 업데이트되도록 setTimeout 사용
         setTimeout(() => {
+            lastAiSource = 'builtin';
             const move = getAIMove(aiSide);
             aiThinking = false;
             document.getElementById('thinking-overlay').classList.remove('show');
@@ -1045,6 +1070,7 @@ function doAITurn() {
             } else {
                 turn = turn === CHO ? HAN : CHO;
             }
+            showAiSourceIndicator();
             render();
         }, 100);
     }
