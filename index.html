@@ -628,23 +628,22 @@ function flipTable(table) {
     return table.slice().reverse();
 }
 
+// 事前計算済みの反転テーブル（毎回配列を生成しない）
+const SOLDIER_POS_HAN = flipTable(SOLDIER_POS_CHO);
+const CHARIOT_POS_HAN = flipTable(CHARIOT_POS_CHO);
+const CANNON_POS_HAN = flipTable(CANNON_POS_CHO);
+
 function getPosBonus(piece, r, c) {
     const isCho = piece.side === CHO;
     switch (piece.type) {
-        case TYPES.SOLDIER: {
-            const t = isCho ? SOLDIER_POS_CHO : flipTable(SOLDIER_POS_CHO);
-            return t[r][c];
-        }
+        case TYPES.SOLDIER:
+            return (isCho ? SOLDIER_POS_CHO : SOLDIER_POS_HAN)[r][c];
         case TYPES.HORSE:
             return HORSE_POS[r][c];
-        case TYPES.CHARIOT: {
-            const t = isCho ? CHARIOT_POS_CHO : flipTable(CHARIOT_POS_CHO);
-            return t[r][c];
-        }
-        case TYPES.CANNON: {
-            const t = isCho ? CANNON_POS_CHO : flipTable(CANNON_POS_CHO);
-            return t[r][c];
-        }
+        case TYPES.CHARIOT:
+            return (isCho ? CHARIOT_POS_CHO : CHARIOT_POS_HAN)[r][c];
+        case TYPES.CANNON:
+            return (isCho ? CANNON_POS_CHO : CANNON_POS_HAN)[r][c];
         default:
             return 0;
     }
@@ -909,6 +908,83 @@ MOVE: [번호]`;
     }
 }
 
+// ─── Web Worker でAI計算（メインスレッドをブロックしない） ───
+const aiWorkerCode = `
+'use strict';
+const COLS = 9, ROWS = 10;
+const CHO = 'cho', HAN = 'han';
+const TYPES = ${JSON.stringify(TYPES)};
+const PALACE_DIAGS = ${JSON.stringify(PALACE_DIAGS)};
+const PIECE_VALUE = ${JSON.stringify(PIECE_VALUE)};
+const SOLDIER_POS_CHO = ${JSON.stringify(SOLDIER_POS_CHO)};
+const HORSE_POS = ${JSON.stringify(HORSE_POS)};
+const CHARIOT_POS_CHO = ${JSON.stringify(CHARIOT_POS_CHO)};
+const CANNON_POS_CHO = ${JSON.stringify(CANNON_POS_CHO)};
+const SOLDIER_POS_HAN = SOLDIER_POS_CHO.slice().reverse();
+const CHARIOT_POS_HAN = CHARIOT_POS_CHO.slice().reverse();
+const CANNON_POS_HAN = CANNON_POS_CHO.slice().reverse();
+
+let board = [];
+let aiDifficulty = 2;
+
+${inPalace}
+${inAnyPalace}
+${areDiagAdjacent}
+${onBoard}
+${isEmpty}
+${canLand}
+${getPalaceMoves}
+${getElephantMoves}
+${getHorseMoves}
+${getChariotMoves}
+${getCannonMoves}
+${getSoldierMoves}
+${getRawMoves}
+${findGeneral}
+${isInCheck}
+${getValidMoves}
+${getAllLegalMoves}
+${getPosBonus}
+${evaluate}
+${scoreMoveForOrdering}
+${sortMoves}
+${minimax}
+${getAIMove}
+
+self.onmessage = function(e) {
+    board = e.data.board;
+    aiDifficulty = e.data.aiDifficulty;
+    const result = getAIMove(e.data.aiSide);
+    self.postMessage(result);
+};
+`;
+const aiWorkerBlob = new Blob([aiWorkerCode], { type: 'application/javascript' });
+const aiWorker = new Worker(URL.createObjectURL(aiWorkerBlob));
+
+function handleAIResult(move) {
+    aiThinking = false;
+    document.getElementById('thinking-overlay').classList.remove('show');
+    if (move) {
+        executeMove(move.fromR, move.fromC, move.toR, move.toC);
+    } else {
+        turn = turn === CHO ? HAN : CHO;
+    }
+    render();
+}
+
+aiWorker.onmessage = function(e) {
+    handleAIResult(e.data);
+};
+
+aiWorker.onerror = function(e) {
+    console.error('AI Worker error:', e);
+    // Worker 失敗時はメインスレッドでフォールバック
+    const aiSide = playerSide === CHO ? HAN : CHO;
+    setTimeout(() => {
+        handleAIResult(getAIMove(aiSide));
+    }, 0);
+};
+
 // AI 턴 실행
 function doAITurn() {
     if (gameOver || gameMode !== 'ai') return;
@@ -920,29 +996,10 @@ function doAITurn() {
     render();
 
     if (aiType === 'ollama') {
-        getOllamaMove(aiSide).then(move => {
-            aiThinking = false;
-            document.getElementById('thinking-overlay').classList.remove('show');
-            if (move) {
-                executeMove(move.fromR, move.fromC, move.toR, move.toC);
-            } else {
-                turn = turn === CHO ? HAN : CHO;
-            }
-            render();
-        });
+        getOllamaMove(aiSide).then(move => handleAIResult(move));
     } else {
-        // 기본 AI: UI가 업데이트되도록 setTimeout 사용
-        setTimeout(() => {
-            const move = getAIMove(aiSide);
-            aiThinking = false;
-            document.getElementById('thinking-overlay').classList.remove('show');
-            if (move) {
-                executeMove(move.fromR, move.fromC, move.toR, move.toC);
-            } else {
-                turn = turn === CHO ? HAN : CHO;
-            }
-            render();
-        }, 100);
+        // Web Worker でAI計算（ブラウザがフリーズしない）
+        aiWorker.postMessage({ board, aiSide, aiDifficulty });
     }
 }
 
