@@ -1,0 +1,87 @@
+import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+
+mkdirSync("test-results/screenshots", { recursive: true });
+
+async function openReady(page: Page): Promise<void> {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect
+    .poll(async () => page.locator('[data-engine="ready"]').count().catch(() => 0), { timeout: 45000 })
+    .toBeGreaterThan(0);
+  await page.evaluate(() => document.fonts.ready);
+}
+
+function uciSquares(uci: string): [string, string] {
+  const match = /^([a-i])(10|[1-9])([a-i])(10|[1-9])$/.exec(uci);
+  if (!match) throw new Error(uci);
+  return [`${match[1]}${match[2]}`, `${match[3]}${match[4]}`];
+}
+
+test("start, reject an illegal move, get engine replies, and reach mate", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openReady(page);
+
+  await expect(page.getByTestId("dedication")).toHaveText("친구를 위해 만든 장기판");
+  await page.screenshot({ path: "test-results/screenshots/desktop-start.png", fullPage: true });
+
+  await page.getByTestId("lang-ja").click();
+  await expect(page.getByTestId("dedication")).toHaveText("友だちのために作ったチャンギ盤");
+  await page.getByTestId("lang-ko").click();
+
+  await page.getByTestId("level").evaluate((input: HTMLInputElement) => {
+    input.value = "1";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.locator("[data-think='1000']").click();
+  await page.getByTestId("start-button").click();
+  await expect(page.locator('[data-phase="play"]')).toHaveCount(1);
+
+  const opening = await page.evaluate(() => window.__janggi?.snapshot().fen);
+  await page.locator('[data-square="a1"]').click();
+  await page.locator('[data-square="b2"]').click();
+  await expect.poll(async () => page.evaluate(() => window.__janggi?.snapshot().fen)).toBe(opening);
+  expect(await page.evaluate(() => window.__janggi?.play("a1b2"))).toBe(false);
+
+  await page.locator('[data-square="a2"]').click();
+  await expect
+    .poll(async () => page.evaluate(() => window.__janggi?.snapshot().history.length ?? 0), { timeout: 20000 })
+    .toBeGreaterThanOrEqual(2);
+
+  await page.getByTestId("level").evaluate((input: HTMLInputElement) => {
+    input.value = "6";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const before = await page.evaluate(() => window.__janggi?.snapshot());
+  const legal = before?.legal.find((move) => {
+    const match = /^([a-i])(10|[1-9])([a-i])(10|[1-9])$/.exec(move);
+    return match && (match[1] !== match[3] || match[2] !== match[4]);
+  });
+  expect(legal).toBeTruthy();
+  const [from, to] = uciSquares(legal!);
+  await page.locator(`[data-square="${from}"]`).click();
+  await page.locator(`[data-square="${to}"]`).click();
+  await expect
+    .poll(async () => page.evaluate(() => window.__janggi?.snapshot().history.length ?? 0), { timeout: 20000 })
+    .toBeGreaterThanOrEqual(4);
+  await expect(page.getByTestId("thinking")).toContainText(/\d/);
+  await expect(page.getByTestId("history")).toBeVisible();
+  await page.screenshot({ path: "test-results/screenshots/desktop-game.png", fullPage: true });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: "test-results/screenshots/mobile-game.png", fullPage: true });
+
+  const loaded = await page.evaluate(() =>
+    window.__janggi?.loadFen("4k4/R8/9/3N5/9/9/9/9/9/3K5 w - - 0 1"),
+  );
+  expect(loaded).toBe(true);
+  await page.locator('[data-square="a9"]').click();
+  await page.locator('[data-square="a10"]').click();
+  await expect(page.getByTestId("game-over")).toBeVisible();
+  await expect(page.getByTestId("game-over")).toContainText("외통수");
+  const end = await page.evaluate(() => window.__janggi?.snapshot());
+  expect(end?.result).toBe("1-0");
+  expect(end?.over?.reason).toBe("checkmate");
+  expect(errors, errors.join("\n")).toEqual([]);
+});

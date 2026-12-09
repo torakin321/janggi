@@ -1,0 +1,13 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+.DS_Store
+*.log
+public/engine/stockfish.js
+public/engine/stockfish.wasm
+public/engine/stockfish.worker.js
+public/engine/AUTHORS
+public/engine/Copying.txt
+public/rules/ffish.js
+public/rules/ffish.wasm
