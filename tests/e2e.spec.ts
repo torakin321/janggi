@@ -45,6 +45,8 @@ test("start, reject an illegal move, get engine replies, and reach mate", async 
   expect(sounds?.durations.capture ?? 0).toBeGreaterThan(0.15);
   expect(sounds?.durations.check ?? 0).toBeGreaterThan(0.08);
   expect(sounds?.durations.end ?? 0).toBeGreaterThan(0.4);
+  expect(sounds?.unlocks).toBe(1);
+  expect(sounds?.state).toBe("running");
 
   const opening = await page.evaluate(() => window.__janggi?.snapshot().fen);
   await page.locator('[data-square="a1"]').click();
@@ -57,6 +59,10 @@ test("start, reject an illegal move, get engine replies, and reach mate", async 
     .poll(async () => page.evaluate(() => window.__janggi?.snapshot().history.length ?? 0), { timeout: 20000 })
     .toBeGreaterThanOrEqual(2);
   expect(await page.evaluate(() => window.__janggiAudio?.().recent ?? [])).toContain("move");
+  const played = await page.evaluate(() => window.__janggiAudio?.());
+  expect(played?.route).toBe("buffer");
+  expect(played?.unlocks).toBe(1);
+  expect(played?.state).toBe("running");
 
   await page.getByTestId("level").evaluate((input: HTMLInputElement) => {
     input.value = "6";

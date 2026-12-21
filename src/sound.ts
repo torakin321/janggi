@@ -1,4 +1,5 @@
 type SoundKind = "move" | "capture" | "check" | "end";
+type PlayRoute = "buffer" | "element";
 
 const FILES: Record<SoundKind, string> = {
   move: "sounds/move.mp3",
@@ -11,16 +12,22 @@ const KINDS = Object.keys(FILES) as SoundKind[];
 
 let context: AudioContext | null = null;
 let enabled = true;
+let unlocked = false;
+let unlocks = 0;
 let last: SoundKind | null = null;
+let route: PlayRoute | null = null;
 const recent: SoundKind[] = [];
+const raw = new Map<SoundKind, ArrayBuffer>();
 const buffers = new Map<SoundKind, AudioBuffer>();
+const offsets = new Map<SoundKind, number>();
 const elements = new Map<SoundKind, HTMLAudioElement>();
-let preloadPromise: Promise<void> | null = null;
+let fetchPromise: Promise<void> | null = null;
+let decodePromise: Promise<void> | null = null;
 
-function contextConstructor(): (new () => AudioContext) | null {
+function contextConstructor(): (new (options?: AudioContextOptions) => AudioContext) | null {
   const host = globalThis as unknown as {
-    AudioContext?: new () => AudioContext;
-    webkitAudioContext?: new () => AudioContext;
+    AudioContext?: new (options?: AudioContextOptions) => AudioContext;
+    webkitAudioContext?: new (options?: AudioContextOptions) => AudioContext;
   };
   return host.AudioContext ?? host.webkitAudioContext ?? null;
 }
@@ -38,7 +45,13 @@ function preferPlaybackSession(): void {
 function ensureContext(): AudioContext | null {
   const Ctor = contextConstructor();
   if (!Ctor) return null;
-  if (!context) context = new Ctor();
+  if (!context) {
+    try {
+      context = new Ctor({ latencyHint: "interactive" });
+    } catch {
+      context = new Ctor();
+    }
+  }
   return context;
 }
 
@@ -46,25 +59,63 @@ function fileUrl(kind: SoundKind): string {
   return new URL(FILES[kind], document.baseURI).toString();
 }
 
+function onsetOffset(buffer: AudioBuffer): number {
+  const data = buffer.getChannelData(0);
+  const threshold = 0.02;
+  for (let i = 0; i < data.length; i += 1) {
+    if (Math.abs(data[i] ?? 0) >= threshold) {
+      return Math.max(0, i / buffer.sampleRate - 0.002);
+    }
+  }
+  return 0;
+}
+
+function fetchAll(): Promise<void> {
+  if (!fetchPromise) {
+    fetchPromise = Promise.all(
+      KINDS.map(async (kind) => {
+        if (raw.has(kind)) return;
+        const response = await fetch(fileUrl(kind));
+        if (!response.ok) throw new Error(`sound ${kind} ${response.status}`);
+        raw.set(kind, await response.arrayBuffer());
+      }),
+    ).then(() => undefined);
+    fetchPromise.catch(() => {
+      fetchPromise = null;
+    });
+  }
+  return fetchPromise;
+}
+
 async function decodeAll(ctx: AudioContext): Promise<void> {
+  await fetchAll();
   await Promise.all(
     KINDS.map(async (kind) => {
       if (buffers.has(kind)) return;
-      const response = await fetch(fileUrl(kind));
-      if (!response.ok) throw new Error(`sound ${kind} ${response.status}`);
-      const bytes = await response.arrayBuffer();
+      const bytes = raw.get(kind);
+      if (!bytes) throw new Error(`sound ${kind} missing`);
       const buffer = await ctx.decodeAudioData(bytes.slice(0));
       buffers.set(kind, buffer);
+      offsets.set(kind, onsetOffset(buffer));
     }),
   );
 }
 
-function preload(): void {
+function decodeWhenReady(): Promise<void> {
   const ctx = ensureContext();
-  if (!ctx || preloadPromise) return;
-  preloadPromise = decodeAll(ctx).catch(() => {
-    preloadPromise = null;
-  });
+  if (!ctx) return Promise.reject(new Error("no audio context"));
+  if (buffers.size === KINDS.length) return Promise.resolve();
+  if (!decodePromise) {
+    decodePromise = decodeAll(ctx).catch((error) => {
+      decodePromise = null;
+      throw error;
+    });
+  }
+  return decodePromise;
+}
+
+function resumeIfNeeded(ctx: AudioContext): void {
+  if (ctx.state !== "running") void ctx.resume();
 }
 
 function playBuffer(ctx: AudioContext, kind: SoundKind): void {
@@ -73,7 +124,8 @@ function playBuffer(ctx: AudioContext, kind: SoundKind): void {
   const source = ctx.createBufferSource();
   source.buffer = buffer;
   source.connect(ctx.destination);
-  source.start(0);
+  source.start(0, offsets.get(kind) ?? 0);
+  route = "buffer";
 }
 
 function playElement(kind: SoundKind): void {
@@ -89,28 +141,24 @@ function playElement(kind: SoundKind): void {
   } catch {
     // Some mobile browsers reject a seek before the file is ready.
   }
+  route = "element";
   void audio.play().catch(() => undefined);
 }
 
-function playNow(kind: SoundKind): void {
+function playDecoded(kind: SoundKind): void {
   const ctx = ensureContext();
-  if (ctx && buffers.has(kind) && ctx.state === "running") {
-    playBuffer(ctx, kind);
-    return;
-  }
   if (!ctx) {
     playElement(kind);
     return;
   }
-  preload();
-  const pending = preloadPromise;
-  if (!pending) {
-    playElement(kind);
+  resumeIfNeeded(ctx);
+  if (buffers.has(kind)) {
+    playBuffer(ctx, kind);
     return;
   }
-  void pending
+  void decodeWhenReady()
     .then(() => {
-      if (buffers.has(kind) && ctx.state === "running") playBuffer(ctx, kind);
+      if (buffers.has(kind)) playBuffer(ctx, kind);
       else playElement(kind);
     })
     .catch(() => playElement(kind));
@@ -121,17 +169,23 @@ export function setSoundEnabled(on: boolean): void {
 }
 
 export function unlockAudio(): void {
-  preferPlaybackSession();
   const ctx = ensureContext();
-  if (ctx) {
-    if (ctx.state === "suspended") void ctx.resume();
+  if (!ctx) {
+    void fetchAll().catch(() => undefined);
+    return;
+  }
+  resumeIfNeeded(ctx);
+  if (!unlocked) {
+    unlocked = true;
+    unlocks += 1;
+    preferPlaybackSession();
     const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
     const source = ctx.createBufferSource();
     source.buffer = silent;
     source.connect(ctx.destination);
     source.start(0);
   }
-  preload();
+  void decodeWhenReady().catch(() => undefined);
 }
 
 export function installAudioUnlock(): void {
@@ -140,9 +194,9 @@ export function installAudioUnlock(): void {
   window.addEventListener("touchstart", unlock, { passive: true });
   window.addEventListener("keydown", unlock);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && context?.state === "suspended") void context.resume();
+    if (document.visibilityState === "visible" && context) resumeIfNeeded(context);
   });
-  preload();
+  void fetchAll().catch(() => undefined);
 }
 
 export function playBoardSound(kind: SoundKind): void {
@@ -150,20 +204,7 @@ export function playBoardSound(kind: SoundKind): void {
   recent.push(kind);
   if (recent.length > 12) recent.shift();
   if (!enabled) return;
-  preferPlaybackSession();
-  const ctx = ensureContext();
-  if (!ctx) {
-    playElement(kind);
-    return;
-  }
-  if (ctx.state === "suspended") {
-    void ctx
-      .resume()
-      .then(() => playNow(kind))
-      .catch(() => playElement(kind));
-    return;
-  }
-  playNow(kind);
+  playDecoded(kind);
 }
 
 export function audioDebug(): {
@@ -172,6 +213,8 @@ export function audioDebug(): {
   recent: SoundKind[];
   enabled: boolean;
   loaded: boolean;
+  unlocks: number;
+  route: PlayRoute | null;
   durations: Partial<Record<SoundKind, number>>;
 } {
   const durations: Partial<Record<SoundKind, number>> = {};
@@ -182,6 +225,8 @@ export function audioDebug(): {
     recent: [...recent],
     enabled,
     loaded: buffers.size === KINDS.length,
+    unlocks,
+    route,
     durations,
   };
 }
