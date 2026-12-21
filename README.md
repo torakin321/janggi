@@ -69,3 +69,10 @@ Copy `dist/` to any static host.
 ## License
 
 GPL-3.0-or-later, the same license as Fairy-Stockfish and ffish.js. See `LICENSE`. The COOP/COEP helper `public/coi-serviceworker.js` is MIT.
+
+Piece sounds are CC0 recordings, bundled in `public/sounds/`:
+
+- Move: [Piece Placement.mp3](https://freesound.org/people/el_boss/sounds/546119/) by el_boss, recorded on a wood board.
+- Capture: [Piece Capture.mp3](https://freesound.org/people/el_boss/sounds/546120/) by el_boss, recorded on a wood board.
+- Check: a single tap trimmed from [Board game taps and clatter.WAV](https://freesound.org/people/taure/sounds/569788/) by taure.
+- Game end: [Board Start.mp3](https://freesound.org/people/el_boss/sounds/546121/) by el_boss, pieces scattered on a wooden board.
