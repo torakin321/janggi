@@ -19,6 +19,7 @@ import {
 } from "./fen";
 import { THINK_CHOICES } from "./levels";
 import { Rules, type Outcome } from "./rules";
+import { audioDebug, installAudioUnlock, playBoardSound, setSoundEnabled, unlockAudio } from "./sound";
 
 interface Settings {
   lang: Lang;
@@ -77,10 +78,10 @@ let serial = 1;
 let lastSig = "";
 let overlayKey = "";
 let board: BoardView;
-let audio: AudioContext | null = null;
 
 declare global {
   interface Window {
+    __janggiAudio?: typeof audioDebug;
     __janggi?: {
       snapshot: () => Snapshot;
       play: (uci: string) => boolean;
@@ -203,23 +204,15 @@ function syncMove(uci: string): void {
   live = samePlace(kept, pieces) ? kept : matchPieces(pieces, live);
 }
 
-function clickSound(): void {
-  if (!settings.sound) return;
-  const Ctx = window.AudioContext;
-  if (!Ctx) return;
-  if (!audio) audio = new Ctx();
-  const ctx = audio;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = "triangle";
-  osc.frequency.setValueAtTime(196, ctx.currentTime);
-  osc.frequency.exponentialRampToValueAtTime(72, ctx.currentTime + 0.09);
-  gain.gain.setValueAtTime(0.045, ctx.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start();
-  osc.stop(ctx.currentTime + 0.13);
+function announceMove(uci: string, before: string): void {
+  const move = parseUci(uci);
+  const captured = !!move && !isPass(uci) && !!pieceAt(before, move.to.file, move.to.rank);
+  playBoardSound(captured ? "capture" : "move");
+  if (outcome) {
+    window.setTimeout(() => playBoardSound("end"), 140);
+    return;
+  }
+  if (rules?.isCheck()) window.setTimeout(() => playBoardSound("check"), 90);
 }
 
 function passUci(): string | null {
@@ -345,6 +338,11 @@ function renderLive(): void {
   if (pass) pass.disabled = !passUci() || thinking || !!outcome || phase !== "play";
   const flip = document.querySelector<HTMLButtonElement>("[data-testid=flip]");
   if (flip) flip.setAttribute("aria-pressed", settings.flipped ? "true" : "false");
+  const soundToggle = document.querySelector<HTMLButtonElement>("[data-testid=sound-toggle]");
+  if (soundToggle) {
+    soundToggle.textContent = settings.sound ? text.soundOn : text.soundOff;
+    soundToggle.setAttribute("aria-pressed", settings.sound ? "true" : "false");
+  }
   const badge = document.querySelector("[data-bind=engine-badge]");
   if (badge) {
     badge.textContent =
@@ -470,11 +468,6 @@ function playPanel(text: Copy): HTMLElement {
     el(
       "div",
       { class: "toolbar" },
-      button(settings.sound ? text.soundOn : text.soundOff, "ghost", () => {
-        settings.sound = !settings.sound;
-        saveSettings();
-        render();
-      }),
       button(text.newGame, "ghost", () => showSetup(), { "data-testid": "new-game" }),
     ),
     el("h2", { class: "hist-title" }, text.history),
@@ -651,8 +644,8 @@ function commitMove(uci: string, before: string): void {
   history.push({ uci, text: notate(before, uci, L().passWord) });
   syncMove(uci);
   selected = null;
-  clickSound();
   outcome = rules ? rules.outcome(isPass) : null;
+  announceMove(uci, before);
   thinking = false;
   render();
   if (!outcome) void maybeAi();
@@ -797,6 +790,7 @@ function buildShell(): void {
           { class: "langs", role: "group", "aria-label": "language" },
           langButton("ko"),
           langButton("ja"),
+          soundButton(),
         ),
       ),
       el(
@@ -824,6 +818,28 @@ function buildShell(): void {
   if (!root) return;
   board = new BoardView(root as HTMLElement, onSquare);
   freshPieces(parsePieces(currentFen()));
+}
+
+function soundButton(): HTMLButtonElement {
+  const node = el(
+    "button",
+    {
+      type: "button",
+      class: "lang sound-toggle",
+      "data-testid": "sound-toggle",
+      "aria-pressed": settings.sound ? "true" : "false",
+    },
+    settings.sound ? L().soundOn : L().soundOff,
+  );
+  node.addEventListener("click", () => {
+    unlockAudio();
+    settings.sound = !settings.sound;
+    setSoundEnabled(settings.sound);
+    saveSettings();
+    render();
+    if (settings.sound) playBoardSound("move");
+  });
+  return node;
 }
 
 function langButton(lang: Lang): HTMLButtonElement {
@@ -874,6 +890,9 @@ async function waitIsolated(): Promise<boolean> {
 }
 
 async function boot(): Promise<void> {
+  setSoundEnabled(settings.sound);
+  installAudioUnlock();
+  window.__janggiAudio = audioDebug;
   buildShell();
   render();
   const isolated = await waitIsolated();

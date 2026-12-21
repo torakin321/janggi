@@ -105,7 +105,8 @@ h1 {
   color: var(--gold);
 }
 
-.langs { display: flex; gap: 8px; }
+.langs { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.sound-toggle { white-space: nowrap; }
 
 .lang, .ghost, .chip, .primary {
   border-radius: 999px;
