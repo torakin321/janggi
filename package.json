@@ -10,7 +10,7 @@
     "dev": "npm run prepare-engine && vite",
     "build": "npm run prepare-engine && vite build",
     "preview": "vite preview",
-    "test:rules": "node --experimental-strip-types --test tests/rules.test.ts",
+    "test:rules": "node --experimental-strip-types --test tests/rules.test.ts tests/chase.test.ts",
     "test:e2e": "playwright test",
     "test": "npm run test:rules"
   },

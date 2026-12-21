@@ -32,11 +32,12 @@ export interface Copy {
   preview: string;
   check: string;
   bikjang: string;
+  chaseForbidden: string;
   mate: string;
   youWin: string;
   youLose: string;
   drawTitle: string;
-  reasons: Record<"checkmate" | "stalemate" | "bikjang" | "pass" | "material" | "adjudication", string>;
+  reasons: Record<"checkmate" | "stalemate" | "bikjang" | "pass" | "material" | "adjudication" | "chase", string>;
   again: string;
   changeSetup: string;
   soundOn: string;
@@ -92,6 +93,7 @@ export const copy: Record<Lang, Copy> = {
     preview: "상차림 미리보기",
     check: "장군",
     bikjang: "빅장",
+    chaseForbidden: "장군이 아닌 일방적인 쫓기는 세 번까지입니다. 네 번째 쫓기는 둘 수 없으니 다른 수를 두세요.",
     mate: "외통수",
     youWin: "이겼습니다",
     youLose: "졌습니다",
@@ -103,6 +105,7 @@ export const copy: Record<Lang, Copy> = {
       pass: "양쪽이 쉬어 점수로 가렸습니다",
       material: "기물이 부족해 비겼습니다",
       adjudication: "점수와 반복 규칙으로 가렸습니다",
+      chase: "쫓기를 계속할 수 없어 반칙으로 끝났습니다",
     },
     again: "같은 상차림으로 다시",
     changeSetup: "상차림 바꾸기",
@@ -157,6 +160,7 @@ export const copy: Record<Lang, Copy> = {
     preview: "配置のプレビュー",
     check: "王手",
     bikjang: "飛将",
+    chaseForbidden: "王手ではない一方的な駒の追い回しは3回までです。4回目は指せないので、別の手を選んでください。",
     mate: "詰み",
     youWin: "あなたの勝ちです",
     youLose: "コンピューターの勝ちです",
@@ -168,6 +172,7 @@ export const copy: Record<Lang, Copy> = {
       pass: "双方のパスで点数決着になりました",
       material: "駒が足りず引き分けです",
       adjudication: "点数と千日手の規則で決着しました",
+      chase: "追い回しを続けられず、反則で終わりました",
     },
     again: "同じ配置でもう一局",
     changeSetup: "配置を変える",

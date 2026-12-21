@@ -1,3 +1,4 @@
+import { chaseCount, classifyChase, positionKey, repeatsPosition, type ChasePly } from "./chase.ts";
 import { startingFen, type SetupId, type Side } from "./fen";
 
 interface FBoard {
@@ -7,7 +8,7 @@ interface FBoard {
   fen(): string;
   turn(): boolean;
   isGameOver(): boolean;
-  result(): string;
+  result(claimDraw?: boolean): string;
   isCheck(): boolean;
   isBikjang(): boolean;
   isCapture(uci: string): boolean;
@@ -40,7 +41,7 @@ function loadFfish(): Promise<FFish> {
   return loading;
 }
 
-export type OutcomeReason = "checkmate" | "stalemate" | "bikjang" | "pass" | "material" | "adjudication";
+export type OutcomeReason = "checkmate" | "stalemate" | "bikjang" | "pass" | "material" | "adjudication" | "chase";
 
 export interface Outcome {
   result: "1-0" | "0-1" | "1/2-1/2";
@@ -52,6 +53,8 @@ export class Rules {
   private board: FBoard | null = null;
   initial = "";
   moves: string[] = [];
+  private plies: ChasePly[] = [];
+  private keys: string[] = [];
 
   static async create(): Promise<Rules> {
     const rules = new Rules();
@@ -75,6 +78,8 @@ export class Rules {
     this.board = next;
     this.initial = next.fen();
     this.moves = [];
+    this.plies = [];
+    this.keys = [positionKey(next.fen())];
   }
 
   private rebuild(): void {
@@ -82,8 +87,16 @@ export class Rules {
     const moves = this.moves;
     this.board?.delete();
     this.board = new this.ffish.Board("janggi", fen);
+    this.plies = [];
+    this.keys = [positionKey(this.board.fen())];
     for (const move of moves) {
+      const before = this.board.fen();
+      const side = this.board.turn() ? "cho" : "han";
+      const capture = this.board.isCapture(move);
       if (!this.board.push(move)) throw new Error("Could not replay " + move);
+      const chase = classifyChase(before, move);
+      this.plies.push({ side, chase: chase.chase, check: this.board.isCheck(), capture });
+      this.keys.push(positionKey(this.board.fen()));
     }
   }
 
@@ -100,12 +113,22 @@ export class Rules {
     return this.b().turn() ? "cho" : "han";
   }
 
-  legal(): string[] {
+  rawLegal(): string[] {
     return this.b().legalMoves().split(" ").filter(Boolean);
+  }
+
+  legal(): string[] {
+    const moves = this.rawLegal();
+    if (chaseCount(this.plies, this.turn()) < 3) return moves;
+    return moves.filter((uci) => !classifyChase(this.fen(), uci).chase);
   }
 
   isLegal(uci: string): boolean {
     return this.legal().includes(uci);
+  }
+
+  isChaseForbidden(uci: string): boolean {
+    return this.rawLegal().includes(uci) && !this.legal().includes(uci);
   }
 
   isCheck(): boolean {
@@ -121,13 +144,31 @@ export class Rules {
   }
 
   result(): string {
-    return this.b().result();
+    const plain = this.b().result();
+    if (plain !== "*") return plain;
+    if (this.chaseRepetitionContinues()) return "*";
+    return this.b().result(true);
+  }
+
+  private chaseRepetitionContinues(): boolean {
+    if (repeatsPosition(this.keys) < 3) return false;
+    const first = this.keys.indexOf(this.keys.at(-1) ?? "");
+    if (this.plies.slice(Math.max(0, first)).some((ply) => ply.check)) return false;
+    const cho = chaseCount(this.plies, "cho");
+    const han = chaseCount(this.plies, "han");
+    return (cho > 0) !== (han > 0);
   }
 
   push(uci: string): boolean {
     if (!this.isLegal(uci)) return false;
+    const before = this.fen();
+    const side = this.turn();
+    const capture = this.b().isCapture(uci);
     if (!this.b().push(uci)) return false;
+    const chase = classifyChase(before, uci);
     this.moves.push(uci);
+    this.plies.push({ side, chase: chase.chase, check: this.isCheck(), capture });
+    this.keys.push(positionKey(this.fen()));
     return true;
   }
 
@@ -137,6 +178,9 @@ export class Rules {
   }
 
   outcome(pass: (uci: string) => boolean): Outcome | null {
+    if (this.legal().length === 0 && this.rawLegal().length > 0) {
+      return { result: this.turn() === "cho" ? "0-1" : "1-0", reason: "chase" };
+    }
     const result = this.result();
     if (result !== "1-0" && result !== "0-1" && result !== "1/2-1/2") return null;
     const legal = this.legal();

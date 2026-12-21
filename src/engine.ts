@@ -151,7 +151,7 @@ export class EngineClient {
     this.onUpdate();
   }
 
-  go(fen: string, levelId: number, thinkMs: number): Promise<string | null> {
+  go(fen: string, levelId: number, thinkMs: number, searchmoves: string[] = []): Promise<string | null> {
     if (this.latest) this.latest.cancel = true;
     if (this.searching) this.send("stop");
     const flag: JobFlag = { cancel: false };
@@ -168,7 +168,8 @@ export class EngineClient {
       this.lastInfo = null;
       this.send(`position fen ${fen}`);
       this.searching = true;
-      this.send(`go depth ${level.depth} movetime ${ms}`);
+      const allowed = searchmoves.length ? ` searchmoves ${searchmoves.join(" ")}` : "";
+      this.send(`go depth ${level.depth} movetime ${ms}${allowed}`);
       const best = await new Promise<string>((resolve) => {
         this.bestResolve = resolve;
       });

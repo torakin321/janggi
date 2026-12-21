@@ -56,6 +56,7 @@ interface Snapshot {
   level: number;
   phase: "setup" | "play";
   engine: string;
+  nnue: string;
   turn: Side;
   human: Side;
 }
@@ -70,6 +71,7 @@ let history: Hist[] = [];
 let outcome: Outcome | null = null;
 let selected: string | null = null;
 let thinking = false;
+let chaseNotice = false;
 let epoch = 0;
 let engineState: "loading" | "ready" | "error" = "loading";
 let engineError = "";
@@ -86,6 +88,7 @@ declare global {
       snapshot: () => Snapshot;
       play: (uci: string) => boolean;
       loadFen: (fen: string) => boolean;
+      loadLine: (fen: string, moves: string[]) => boolean;
       setLevel: (level: number) => void;
     };
   }
@@ -257,6 +260,7 @@ function statusText(): string {
     return humanWon ? text.youWin : text.youLose;
   }
   if (thinking) return text.aiTurn;
+  if (chaseNotice) return text.chaseForbidden;
   const bits = [rules && rules.turn() === settings.human ? text.yourTurn : text.aiTurn];
   if (rules?.isCheck()) bits.unshift(text.check);
   if (rules?.isBikjang()) bits.unshift(text.bikjang);
@@ -613,6 +617,12 @@ function onSquare(name: string): void {
   const piece = pieceAt(rules.fen(), square.file, square.rank);
   if (selected) {
     const uci = `${selected}${name}`;
+    if (rules.isChaseForbidden(uci)) {
+      chaseNotice = true;
+      board.reject();
+      renderLive();
+      return;
+    }
     if (rules.isLegal(uci) && !isPass(uci)) {
       humanPlay(uci);
       return;
@@ -645,6 +655,7 @@ function commitMove(uci: string, before: string): void {
   syncMove(uci);
   selected = null;
   outcome = rules ? rules.outcome(isPass) : null;
+  chaseNotice = false;
   announceMove(uci, before);
   thinking = false;
   render();
@@ -660,13 +671,16 @@ async function maybeAi(): Promise<void> {
   render();
   let move: string | null = null;
   try {
-    move = await engine.go(fen, settings.level, settings.thinkMs);
+    move = await engine.go(fen, settings.level, settings.thinkMs, rules.legal());
   } catch {
     move = null;
   }
   if (my !== epoch || !rules) return;
   thinking = false;
   if (!move || rules.fen() !== fen || !rules.isLegal(move)) {
+    move = rules.legal()[0] ?? null;
+  }
+  if (!move || rules.fen() !== fen) {
     render();
     return;
   }
@@ -688,6 +702,7 @@ function undo(): void {
   rules.undo(steps);
   outcome = rules.outcome(isPass);
   selected = null;
+  chaseNotice = false;
   freshPieces(parsePieces(rules.fen()));
   render();
   if (!outcome) void maybeAi();
@@ -697,6 +712,7 @@ function showSetup(): void {
   epoch += 1;
   engine?.invalidate();
   thinking = false;
+  chaseNotice = false;
   outcome = null;
   selected = null;
   phase = "setup";
@@ -714,6 +730,7 @@ function startGame(): void {
   outcome = null;
   selected = null;
   thinking = false;
+  chaseNotice = false;
   phase = "play";
   if (engine) engine.lastInfo = null;
   freshPieces(parsePieces(rules.fen()));
@@ -735,11 +752,28 @@ function loadFen(fen: string): boolean {
   outcome = rules.outcome(isPass);
   selected = null;
   thinking = false;
+  chaseNotice = false;
   phase = "play";
   if (engine) engine.lastInfo = null;
   freshPieces(parsePieces(rules.fen()));
   render();
   if (!outcome) void maybeAi();
+  return true;
+}
+
+function loadLine(fen: string, moves: string[]): boolean {
+  if (!loadFen(fen) || !rules) return false;
+  epoch += 1;
+  engine?.invalidate();
+  thinking = false;
+  for (const move of moves) {
+    if (!rules.isLegal(move) || !rules.push(move)) return false;
+    history.push({ uci: move, text: move });
+  }
+  outcome = rules.outcome(isPass);
+  freshPieces(parsePieces(rules.fen()));
+  render();
+  if (!outcome && rules.turn() !== settings.human) void maybeAi();
   return true;
 }
 
@@ -756,11 +790,13 @@ function installApi(): void {
       level: settings.level,
       phase,
       engine: engineState,
+      nnue: engine?.nnue ?? "unknown",
       turn: rules?.turn() ?? "cho",
       human: settings.human,
     }),
     play: (uci: string) => humanPlay(uci),
     loadFen,
+    loadLine,
     setLevel: (level: number) => {
       settings.level = clampLevel(level);
       saveSettings();

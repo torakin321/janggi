@@ -58,6 +58,9 @@ test("start, reject an illegal move, get engine replies, and reach mate", async 
   await expect
     .poll(async () => page.evaluate(() => window.__janggi?.snapshot().history.length ?? 0), { timeout: 20000 })
     .toBeGreaterThanOrEqual(2);
+  await expect
+    .poll(async () => page.evaluate(() => window.__janggi?.snapshot().nnue ?? "unknown"), { timeout: 20000 })
+    .toBe("on");
   expect(await page.evaluate(() => window.__janggiAudio?.().recent ?? [])).toContain("move");
   const played = await page.evaluate(() => window.__janggiAudio?.());
   expect(played?.route).toBe("buffer");
@@ -102,4 +105,48 @@ test("start, reject an illegal move, get engine replies, and reach mate", async 
     .poll(async () => page.evaluate(() => window.__janggiAudio?.().recent ?? []))
     .toContain("end");
   expect(errors, errors.join("\n")).toEqual([]);
+
+  const lined = await page.evaluate(() =>
+    window.__janggi?.loadLine("5k3/9/2n6/9/9/1R7/9/9/9/4K4 w - - 0 1", [
+      "b5c5",
+      "c8b6",
+      "c5b5",
+      "b6c8",
+      "b5c5",
+      "c8b6",
+    ]),
+  );
+  expect(lined).toBe(true);
+  await page.locator('[data-square="c5"]').click();
+  await page.locator('[data-square="b5"]').click();
+  await expect(page.getByTestId("status")).toContainText("세 번까지");
+  expect(await page.evaluate(() => window.__janggi?.snapshot().history.length ?? 0)).toBe(6);
+
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect
+    .poll(async () => page.locator('[data-engine="ready"]').count().catch(() => 0), { timeout: 45000 })
+    .toBeGreaterThan(0);
+  await page.getByTestId("side-han").click();
+  await page.getByTestId("level").evaluate((input: HTMLInputElement) => {
+    input.value = "1";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.locator("[data-think='1000']").click();
+  await page.getByTestId("start-button").click();
+  const aiLine = await page.evaluate(() =>
+    window.__janggi?.loadLine("5k3/9/2n6/9/9/1R7/9/9/9/4K4 w - - 0 1", [
+      "b5c5",
+      "c8b6",
+      "c5b5",
+      "b6c8",
+      "b5c5",
+      "c8b6",
+    ]),
+  );
+  expect(aiLine).toBe(true);
+  await expect
+    .poll(async () => page.evaluate(() => window.__janggi?.snapshot().history.length ?? 0), { timeout: 20000 })
+    .toBeGreaterThanOrEqual(7);
+  const aiMove = await page.evaluate(() => window.__janggi?.snapshot().history.at(-1));
+  expect(aiMove).not.toBe("c5b5");
 });
