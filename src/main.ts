@@ -19,6 +19,7 @@ import {
 } from "./fen";
 import { THINK_CHOICES } from "./levels";
 import { Rules, type Outcome } from "./rules";
+import { DEFAULT_RULES, normalizeRules, type RuleFlags } from "./ruleflags";
 import { audioDebug, installAudioUnlock, playBoardSound, setSoundEnabled, unlockAudio } from "./sound";
 
 interface Settings {
@@ -30,6 +31,7 @@ interface Settings {
   thinkMs: number;
   flipped: boolean;
   sound: boolean;
+  rules: RuleFlags;
 }
 
 interface Hist {
@@ -51,7 +53,6 @@ interface Snapshot {
   result: string;
   over: Outcome | null;
   check: boolean;
-  bikjang: boolean;
   history: string[];
   level: number;
   phase: "setup" | "play";
@@ -72,6 +73,8 @@ let outcome: Outcome | null = null;
 let selected: string | null = null;
 let thinking = false;
 let chaseNotice = false;
+let rulesOpen = false;
+let activeRules: RuleFlags = { ...DEFAULT_RULES };
 let epoch = 0;
 let engineState: "loading" | "ready" | "error" = "loading";
 let engineError = "";
@@ -104,6 +107,7 @@ function loadSettings(): Settings {
     thinkMs: 2000,
     flipped: false,
     sound: true,
+    rules: { ...DEFAULT_RULES },
   };
   try {
     const raw = localStorage.getItem(STORAGE);
@@ -118,6 +122,7 @@ function loadSettings(): Settings {
       hanSetup: SETUP_IDS.includes(saved.hanSetup as SetupId) ? (saved.hanSetup as SetupId) : "mssm",
       level: clampLevel(saved.level ?? 4),
       thinkMs: THINK_CHOICES.includes(saved.thinkMs ?? 0) ? (saved.thinkMs as number) : 2000,
+      rules: normalizeRules(saved.rules),
     };
   } catch {
     return fallback;
@@ -234,6 +239,11 @@ function signature(): string {
     engineState,
     settings.sound,
     rules ? 1 : 0,
+    rulesOpen ? 1 : 0,
+    settings.rules.bikjang ? 1 : 0,
+    settings.rules.perpetualCheck ? 1 : 0,
+    settings.rules.repetition ? 1 : 0,
+    settings.rules.chase ? 1 : 0,
   ].join("|");
 }
 
@@ -259,7 +269,12 @@ function statusText(): string {
     const humanWon = settings.human === "cho" ? choWon : !choWon;
     return humanWon ? text.youWin : text.youLose;
   }
-  if (thinking) return text.aiTurn;
+  if (thinking) {
+    const bits = [text.aiTurn];
+    if (rules?.isCheck()) bits.unshift(text.check);
+    if (rules?.isBikjang()) bits.unshift(text.bikjang);
+    return bits.join(" · ");
+  }
   if (chaseNotice) return text.chaseForbidden;
   const bits = [rules && rules.turn() === settings.human ? text.yourTurn : text.aiTurn];
   if (rules?.isCheck()) bits.unshift(text.check);
@@ -347,6 +362,11 @@ function renderLive(): void {
     soundToggle.textContent = settings.sound ? text.soundOn : text.soundOff;
     soundToggle.setAttribute("aria-pressed", settings.sound ? "true" : "false");
   }
+  const rulesToggle = document.querySelector<HTMLButtonElement>("[data-testid=rules-toggle]");
+  if (rulesToggle) {
+    rulesToggle.textContent = text.rules;
+    rulesToggle.setAttribute("aria-pressed", rulesOpen ? "true" : "false");
+  }
   const badge = document.querySelector("[data-bind=engine-badge]");
   if (badge) {
     badge.textContent =
@@ -406,7 +426,8 @@ function renderPanel(): void {
   if (!panel) return;
   const text = L();
   panel.replaceChildren();
-  if (phase === "setup") panel.append(setupPanel(text));
+  if (rulesOpen) panel.append(rulesPanel(text));
+  else if (phase === "setup") panel.append(setupPanel(text));
   else panel.append(playPanel(text));
   const list = panel.querySelector(".history");
   if (list) list.scrollTop = list.scrollHeight;
@@ -671,6 +692,7 @@ async function maybeAi(): Promise<void> {
   render();
   let move: string | null = null;
   try {
+    await engine.useVariant(rules.variant());
     move = await engine.go(fen, settings.level, settings.thinkMs, rules.legal());
   } catch {
     move = null;
@@ -721,10 +743,16 @@ function showSetup(): void {
   render();
 }
 
+function applyRules(): void {
+  activeRules = { ...settings.rules };
+  rules?.configure(activeRules);
+}
+
 function startGame(): void {
   if (!rules || engineState !== "ready") return;
   epoch += 1;
   engine?.invalidate();
+  applyRules();
   rules.reset(startingFen(settings.choSetup, settings.hanSetup));
   history = [];
   outcome = null;
@@ -785,7 +813,6 @@ function installApi(): void {
       result: rules?.result() ?? "*",
       over: outcome,
       check: rules?.isCheck() ?? false,
-      bikjang: rules?.isBikjang() ?? false,
       history: history.map((move) => move.uci),
       level: settings.level,
       phase,
@@ -827,6 +854,7 @@ function buildShell(): void {
           langButton("ko"),
           langButton("ja"),
           soundButton(),
+          rulesButton(),
         ),
       ),
       el(
@@ -854,6 +882,52 @@ function buildShell(): void {
   if (!root) return;
   board = new BoardView(root as HTMLElement, onSquare);
   freshPieces(parsePieces(currentFen()));
+}
+
+function rulesButton(): HTMLButtonElement {
+  const node = el(
+    "button",
+    {
+      type: "button",
+      class: "lang",
+      "data-testid": "rules-toggle",
+      "aria-pressed": rulesOpen ? "true" : "false",
+    },
+    L().rules,
+  );
+  node.addEventListener("click", () => {
+    rulesOpen = !rulesOpen;
+    render();
+  });
+  return node;
+}
+
+function rulesPanel(text: Copy): HTMLElement {
+  const rows: [keyof RuleFlags, string][] = [
+    ["bikjang", text.ruleBikjang],
+    ["perpetualCheck", text.rulePerpetual],
+    ["repetition", text.ruleRepetition],
+    ["chase", text.ruleChase],
+  ];
+  return el(
+    "div",
+    { class: "card", "data-testid": "rules-panel" },
+    el("p", { class: "card-kicker" }, text.rules),
+    ...rows.map(([key, label]) => {
+      const on = settings.rules[key];
+      const toggle = button(on ? text.ruleOn : text.ruleOff, "chip", () => {
+        settings.rules = { ...settings.rules, [key]: !settings.rules[key] };
+        saveSettings();
+        render();
+      }, { "data-testid": `rule-${key}`, "aria-pressed": on ? "true" : "false" });
+      return el("div", { class: "rule-row" }, el("span", {}, label), toggle);
+    }),
+    el("p", { class: "engine-note", "data-testid": "rules-note" }, text.rulesNextGame),
+    button(text.rules, "ghost", () => {
+      rulesOpen = false;
+      render();
+    }),
+  );
 }
 
 function soundButton(): HTMLButtonElement {
@@ -946,6 +1020,7 @@ async function boot(): Promise<void> {
     const hash = window.matchMedia("(max-width: 800px)").matches ? 16 : 32;
     engine = await EngineClient.create(() => render());
     await engine.boot(hash);
+    applyRules();
     engineState = "ready";
   } catch (error) {
     engineState = "error";

@@ -50,14 +50,22 @@ export class EngineClient {
   private waiters: ((line: string) => void)[] = [];
   private tail: Promise<void> = Promise.resolve();
   private latest: JobFlag | null = null;
+  private evalWaiters = new Map<string, () => void>();
+  private variant = "";
 
   constructor(
     private worker: Worker,
     private onUpdate: () => void,
   ) {
-    worker.onmessage = (event: MessageEvent<{ type: string; line?: string; error?: string }>) => {
+    worker.onmessage = (event: MessageEvent<{ type: string; line?: string; error?: string; variant?: string }>) => {
       const data = event.data;
       if (!data) return;
+      if (data.type === "eval-ready") {
+        const ready = this.evalWaiters.get(data.variant || "");
+        this.evalWaiters.delete(data.variant || "");
+        ready?.();
+        return;
+      }
       if (data.type === "error") {
         this.failed = data.error || "engine error";
         this.onUpdate();
@@ -139,9 +147,9 @@ export class EngineClient {
     const uciok = this.waitFor((line) => line === "uciok", 20000);
     this.send("uci");
     await uciok;
-    this.send("setoption name UCI_Variant value janggi");
+    this.send("setoption name VariantPath value /variants.ini");
+    await this.useVariant("janggi_b0p1f1");
     this.send("setoption name Use NNUE value true");
-    this.send("setoption name EvalFile value /janggi-9991472750de.nnue");
     this.send("setoption name Threads value 1");
     this.send(`setoption name Hash value ${hashMb}`);
     const ready = this.waitFor((line) => line === "readyok", 20000);
@@ -149,6 +157,22 @@ export class EngineClient {
     await ready;
     this.ready = true;
     this.onUpdate();
+  }
+
+  async useVariant(variant: string): Promise<void> {
+    if (this.variant === variant) return;
+    this.variant = variant;
+    const ready = new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("nnue file timeout")), 15000);
+      this.evalWaiters.set(variant, () => {
+        window.clearTimeout(timer);
+        resolve();
+      });
+    });
+    this.worker.postMessage({ type: "eval", variant });
+    await ready;
+    this.send(`setoption name UCI_Variant value ${variant}`);
+    this.send(`setoption name EvalFile value /${variant}.nnue`);
   }
 
   go(fen: string, levelId: number, thinkMs: number, searchmoves: string[] = []): Promise<string | null> {

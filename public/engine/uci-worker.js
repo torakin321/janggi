@@ -3,6 +3,7 @@
 
 const NNUE_NAME = "janggi-9991472750de.nnue";
 let engine = null;
+let nnueBytes = null;
 const pending = [];
 
 function emit(line) {
@@ -13,20 +14,36 @@ async function boot() {
   importScripts("stockfish.js");
   const response = await fetch(new URL(NNUE_NAME, self.location.href));
   if (!response.ok) throw new Error("NNUE HTTP " + response.status);
-  const nnue = new Uint8Array(await response.arrayBuffer());
+  nnueBytes = new Uint8Array(await response.arrayBuffer());
   const scriptUrl = new URL("stockfish.js", self.location.href).href;
   engine = await Stockfish({ mainScriptUrlOrBlob: scriptUrl });
-  engine.FS.writeFile("/" + NNUE_NAME, nnue);
+  engine.FS.writeFile("/" + NNUE_NAME, nnueBytes);
+  const variants = await fetch(new URL("../variants.ini", self.location.href));
+  if (!variants.ok) throw new Error("variants.ini HTTP " + variants.status);
+  engine.FS.writeFile("/variants.ini", await variants.text());
   engine.addMessageListener(emit);
   postMessage({ type: "booted" });
-  for (const command of pending.splice(0)) engine.postMessage(command);
+  for (const item of pending.splice(0)) deliver(item);
 }
 
-self.onmessage = (event) => {
-  const command = event.data && event.data.command;
+function deliver(data) {
+  if (data && data.type === "eval" && typeof data.variant === "string") {
+    if (!engine || !nnueBytes) {
+      pending.push(data);
+      return;
+    }
+    engine.FS.writeFile("/" + data.variant + ".nnue", nnueBytes);
+    postMessage({ type: "eval-ready", variant: data.variant });
+    return;
+  }
+  const command = typeof data === "string" ? data : data && data.command;
   if (typeof command !== "string") return;
   if (!engine) pending.push(command);
   else engine.postMessage(command);
+}
+
+self.onmessage = (event) => {
+  deliver(event.data || {});
 };
 
 boot().catch((error) => {

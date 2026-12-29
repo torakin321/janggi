@@ -52,7 +52,8 @@ Copy `dist/` to any static host.
 
 ## What is included
 
-- Official Fairy-Stockfish Janggi: palace lines, cannons that cannot jump or capture cannons, the elephant’s long blocked leap, the horse’s blocked leap, bikjang, and passing.
+- Fairy-Stockfish Janggi piece rules: palace lines, cannons that cannot jump or capture cannons, the elephant’s long blocked leap, the horse’s blocked leap, and passing.
+- The 규칙 / 規則 button opens rule toggles for bikjang, perpetual check, three-fold repetition, and one-sided chase. Bikjang starts off. The other three start on. A change applies from the next game.
 - Both sides choose 마상상마, 상마마상, 마상마상, or 상마상마 before the game.
 - Eight strengths, from 입문 to 최강, and a think-time limit. The engine runs in a Web Worker. Weaker levels also look ahead less.
 - Korean (default) and Japanese.
@@ -62,9 +63,9 @@ Copy `dist/` to any static host.
 
 - The published WASM build uses threads, so it needs `SharedArrayBuffer`. `coi-serviceworker.js` turns that on for ordinary static hosting. The page must be HTTPS or `localhost`. Opening the HTML file directly cannot start the engine. Some mobile browsers apply the service worker only after one refresh.
 - Search uses one thread, so phones do not run out of memory. Strength comes from the Janggi NNUE plus the time and depth limits, not from many cores.
-- Passing is the general moving to its own square, which is how Fairy-Stockfish encodes a Janggi pass. Two passes in a row, or bikjang left in place for both turns, ends the game by the engine’s material count: 車 13, 包 7, 馬 5, 象 3, 士 3, 卒/兵 2, with a one-point 덤, so a tie goes to Han. Perpetual check loses when the position repeats. A repetition that is not a one-sided chase is scored the same way.
+- Passing is the general moving to its own square, which is how Fairy-Stockfish encodes a Janggi pass. Two passes in a row ends the game by the engine’s material count: 車 13, 包 7, 馬 5, 象 3, 士 3, 卒/兵 2, with a one-point 덤, so a tie goes to Han. With repetition on, a third occurrence is scored the same way. With perpetual check on, the checking side loses that repetition instead. With bikjang on, leaving the generals facing ends the game by the same score.
 - Local chase rule: a non-check move that newly attacks an undefended piece, or a more valuable piece, is a chase. One side may make that chase three times in a row. The fourth chase is illegal, and the chasing side must choose another move. If no other move exists, the chasing side loses. A chase that repeats the position does not end the game on the third occurrence, so the third chase can still be played. Mutual chasing is not one-sided and is scored as an ordinary repetition. Fairy-Stockfish’s `chasingRule` is the Xiangqi rule and is not used. The AI is given only the moves this rule still allows.
-- The network file is about 11 MB (`janggi-9991472750de.nnue`, belzedar, 2025-07-31, listed by the Fairy-Stockfish NNUE page). It is stored in the repository so the build does not download it again.
+- The network file is about 11 MB (`janggi-9991472750de.nnue`, belzedar, 2025-07-31, listed by the Fairy-Stockfish NNUE page). It is stored in the repository so the build does not download it again. Each rule combination uses its own variant name, and the engine reads that same network from a file named after the variant so NNUE stays on.
 - There is no online multiplayer and no account.
 
 ## License

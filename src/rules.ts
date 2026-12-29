@@ -1,5 +1,6 @@
 import { chaseCount, classifyChase, positionKey, repeatsPosition, type ChasePly } from "./chase.ts";
 import { startingFen, type SetupId, type Side } from "./fen";
+import { DEFAULT_RULES, perpetualCheckResult, variantName, type RuleFlags } from "./ruleflags.ts";
 
 interface FBoard {
   delete(): void;
@@ -17,7 +18,9 @@ interface FBoard {
 
 interface FFish {
   Board: new (variant: string, fen?: string) => FBoard;
+  loadVariantConfig(config: string): void;
 }
+
 
 let loading: Promise<FFish> | null = null;
 
@@ -35,7 +38,13 @@ function loadFfish(): Promise<FFish> {
         if (!response.ok) throw new Error("ffish.wasm HTTP " + response.status);
         return response.arrayBuffer();
       });
-      return mod.default({ wasmBinary: new Uint8Array(wasm) });
+      const ffish = await mod.default({ wasmBinary: new Uint8Array(wasm) });
+      const config = await fetch(asset("variants.ini")).then((response) => {
+        if (!response.ok) throw new Error("variants.ini HTTP " + response.status);
+        return response.text();
+      });
+      ffish.loadVariantConfig(config);
+      return ffish;
     })();
   }
   return loading;
@@ -55,6 +64,15 @@ export class Rules {
   moves: string[] = [];
   private plies: ChasePly[] = [];
   private keys: string[] = [];
+  private flags: RuleFlags = { ...DEFAULT_RULES };
+
+  configure(flags: RuleFlags): void {
+    this.flags = { ...flags };
+  }
+
+  variant(): string {
+    return variantName(this.flags);
+  }
 
   static async create(): Promise<Rules> {
     const rules = new Rules();
@@ -66,7 +84,7 @@ export class Rules {
   reset(fen: string): void {
     let next: FBoard;
     try {
-      next = new this.ffish.Board("janggi", fen);
+      next = new this.ffish.Board(this.variant(), fen);
     } catch {
       throw new Error("Invalid Janggi FEN");
     }
@@ -86,7 +104,7 @@ export class Rules {
     const fen = this.initial;
     const moves = this.moves;
     this.board?.delete();
-    this.board = new this.ffish.Board("janggi", fen);
+    this.board = new this.ffish.Board(this.variant(), fen);
     this.plies = [];
     this.keys = [positionKey(this.board.fen())];
     for (const move of moves) {
@@ -119,7 +137,7 @@ export class Rules {
 
   legal(): string[] {
     const moves = this.rawLegal();
-    if (chaseCount(this.plies, this.turn()) < 3) return moves;
+    if (!this.flags.chase || chaseCount(this.plies, this.turn()) < 3) return moves;
     return moves.filter((uci) => !classifyChase(this.fen(), uci).chase);
   }
 
@@ -136,7 +154,7 @@ export class Rules {
   }
 
   isBikjang(): boolean {
-    return this.b().isBikjang();
+    return this.flags.bikjang && this.b().isBikjang();
   }
 
   insufficient(): boolean {
@@ -146,11 +164,16 @@ export class Rules {
   result(): string {
     const plain = this.b().result();
     if (plain !== "*") return plain;
-    if (this.chaseRepetitionContinues()) return "*";
-    return this.b().result(true);
+    if (this.flags.repetition) {
+      if (this.chaseRepetitionContinues()) return "*";
+      return this.b().result(true);
+    }
+    if (this.flags.perpetualCheck) return perpetualCheckResult(this.plies, this.keys) ?? "*";
+    return "*";
   }
 
   private chaseRepetitionContinues(): boolean {
+    if (!this.flags.chase) return false;
     if (repeatsPosition(this.keys) < 3) return false;
     const first = this.keys.indexOf(this.keys.at(-1) ?? "");
     if (this.plies.slice(Math.max(0, first)).some((ply) => ply.check)) return false;
@@ -178,7 +201,7 @@ export class Rules {
   }
 
   outcome(pass: (uci: string) => boolean): Outcome | null {
-    if (this.legal().length === 0 && this.rawLegal().length > 0) {
+    if (this.flags.chase && this.legal().length === 0 && this.rawLegal().length > 0) {
       return { result: this.turn() === "cho" ? "0-1" : "1-0", reason: "chase" };
     }
     const result = this.result();

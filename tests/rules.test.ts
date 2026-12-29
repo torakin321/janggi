@@ -6,6 +6,8 @@ import { isPass, parseUci, startingFen, type SetupId } from "../src/fen.ts";
 
 const wasm = readFileSync(new URL("../node_modules/ffish-es6/ffish.wasm", import.meta.url));
 const ffish = await Module({ wasmBinary: wasm });
+ffish.loadVariantConfig(readFileSync(new URL("../public/variants.ini", import.meta.url), "utf8"));
+const VARIANT = "janggi_b0p1f1";
 
 interface Board {
   delete(): void;
@@ -20,7 +22,7 @@ interface Board {
 }
 
 function board(fen?: string): Board {
-  return fen ? new ffish.Board("janggi", fen) : new ffish.Board("janggi");
+  return fen ? new ffish.Board(VARIANT, fen) : new ffish.Board(VARIANT);
 }
 
 function moves(game: Board): string[] {
@@ -46,7 +48,7 @@ test("every horse and elephant setup is a legal Janggi position", () => {
   for (const cho of ids) {
     for (const han of ids) {
       const fen = startingFen(cho, han);
-      assert.equal(ffish.validateFen(fen, "janggi"), 1, fen);
+      assert.equal(ffish.validateFen(fen, VARIANT), 1, fen);
       const game = board(fen);
       assert.equal(game.isGameOver(), false);
       assert.ok(moves(game).some((move) => move.startsWith("b1") || move.startsWith("c1") || move.startsWith("h1")));
@@ -157,11 +159,15 @@ test("palace confines the general and guard, and a soldier steps forward inside 
   soldier.delete();
 });
 
-test("bikjang faces the generals and a repeated pass is scored", () => {
+test("facing generals are an ordinary position and a repeated pass is scored", () => {
   const faced = board("4k4/9/9/9/9/9/9/9/9/R3K4 w - - 0 1");
-  assert.equal(faced.isBikjang(), true);
-  assert.equal(has(faced, "e1e2"), false);
+  assert.equal(faced.isBikjang(), false);
+  assert.equal(faced.isGameOver(), false);
+  assert.equal(faced.result(), "*");
+  assert.ok(has(faced, "e1e2"));
   assert.ok(has(faced, "e1d1"));
+  assert.equal(faced.push("e1e2"), true);
+  assert.equal(faced.isGameOver(), false);
   faced.delete();
 
   const game = board();

@@ -33,6 +33,14 @@ export interface Copy {
   check: string;
   bikjang: string;
   chaseForbidden: string;
+  rules: string;
+  rulesNextGame: string;
+  ruleBikjang: string;
+  rulePerpetual: string;
+  ruleRepetition: string;
+  ruleChase: string;
+  ruleOn: string;
+  ruleOff: string;
   mate: string;
   youWin: string;
   youLose: string;
@@ -94,6 +102,14 @@ export const copy: Record<Lang, Copy> = {
     check: "장군",
     bikjang: "빅장",
     chaseForbidden: "장군이 아닌 일방적인 쫓기는 세 번까지입니다. 네 번째 쫓기는 둘 수 없으니 다른 수를 두세요.",
+    rules: "규칙",
+    rulesNextGame: "바꾼 규칙은 다음 대국부터 적용됩니다.",
+    ruleBikjang: "빅장",
+    rulePerpetual: "장군 반복 금지",
+    ruleRepetition: "동일 국면 3회 반복",
+    ruleChase: "일방적인 쫓기 금지",
+    ruleOn: "켜짐",
+    ruleOff: "꺼짐",
     mate: "외통수",
     youWin: "이겼습니다",
     youLose: "졌습니다",
@@ -161,6 +177,14 @@ export const copy: Record<Lang, Copy> = {
     check: "王手",
     bikjang: "飛将",
     chaseForbidden: "王手ではない一方的な駒の追い回しは3回までです。4回目は指せないので、別の手を選んでください。",
+    rules: "規則",
+    rulesNextGame: "変更した規則は次の対局から適用されます。",
+    ruleBikjang: "飛将",
+    rulePerpetual: "王手の繰り返し禁止",
+    ruleRepetition: "同一局面3回",
+    ruleChase: "一方的な追い回し禁止",
+    ruleOn: "オン",
+    ruleOff: "オフ",
     mate: "詰み",
     youWin: "あなたの勝ちです",
     youLose: "コンピューターの勝ちです",

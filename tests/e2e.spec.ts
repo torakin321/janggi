@@ -30,6 +30,18 @@ test("start, reject an illegal move, get engine replies, and reach mate", async 
   await expect(page.getByTestId("dedication")).toHaveText("友だちのために作ったチャンギ盤");
   await page.getByTestId("lang-ko").click();
 
+  await page.getByTestId("rules-toggle").click();
+  await expect(page.getByTestId("rules-panel")).toBeVisible();
+  await expect(page.getByTestId("rule-bikjang")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("rule-perpetualCheck")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("rule-repetition")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("rule-chase")).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("lang-ja").click();
+  await expect(page.getByTestId("rules-toggle")).toHaveText("規則");
+  await expect(page.getByTestId("rules-panel")).toContainText("飛将");
+  await page.getByTestId("lang-ko").click();
+  await page.getByTestId("rules-toggle").click();
+
   await page.getByTestId("level").evaluate((input: HTMLInputElement) => {
     input.value = "1";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -149,4 +161,43 @@ test("start, reject an illegal move, get engine replies, and reach mate", async 
     .toBeGreaterThanOrEqual(7);
   const aiMove = await page.evaluate(() => window.__janggi?.snapshot().history.at(-1));
   expect(aiMove).not.toBe("c5b5");
+
+  const facing = await page.evaluate(() => {
+    const loaded = window.__janggi?.loadFen("4k4/9/9/9/9/9/9/9/9/R3K4 w - - 0 1") ?? false;
+    return { loaded, snap: window.__janggi?.snapshot() };
+  });
+  expect(facing.loaded).toBe(true);
+  expect(facing.snap?.over).toBeNull();
+  expect(facing.snap?.legal).toContain("e1e2");
+  await expect(page.getByTestId("status")).not.toContainText("빅장");
+  await expect(page.getByTestId("status")).not.toContainText("飛将");
+  await expect
+    .poll(async () => page.evaluate(() => window.__janggi?.snapshot().history.length ?? 0), { timeout: 20000 })
+    .toBeGreaterThanOrEqual(1);
+  const reply = await page.evaluate(() => window.__janggi?.snapshot());
+  expect(reply?.over).toBeNull();
+  expect(reply?.history.length).toBeGreaterThanOrEqual(1);
+
+  await page.getByTestId("rules-toggle").click();
+  await page.getByTestId("rule-bikjang").click();
+  await expect(page.getByTestId("rule-bikjang")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("rules-note")).toContainText("다음 대국부터");
+  const unchanged = await page.evaluate(() => {
+    const loaded = window.__janggi?.loadFen("4k4/9/9/9/9/9/9/9/9/R3K4 w - - 0 1") ?? false;
+    return { loaded, snap: window.__janggi?.snapshot() };
+  });
+  expect(unchanged.snap?.legal.includes("e1e2")).toBe(true);
+  await page.getByTestId("rules-toggle").click();
+  await page.getByTestId("new-game").click();
+  await page.getByTestId("start-button").click();
+  const enabled = await page.evaluate(() => {
+    const loaded = window.__janggi?.loadFen("4k4/9/9/9/9/9/9/9/9/R3K4 w - - 0 1") ?? false;
+    return {
+      loaded,
+      snap: window.__janggi?.snapshot(),
+      status: document.querySelector("[data-testid=status]")?.textContent ?? "",
+    };
+  });
+  expect(enabled.snap?.legal.includes("e1e2")).toBe(false);
+  expect(enabled.status).toContain("빅장");
 });

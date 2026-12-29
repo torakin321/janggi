@@ -6,6 +6,8 @@ import { chaseCount, classifyChase, positionKey, repeatsPosition, type ChasePly 
 
 const wasm = readFileSync(new URL("../node_modules/ffish-es6/ffish.wasm", import.meta.url));
 const ffish = await Module({ wasmBinary: wasm });
+ffish.loadVariantConfig(readFileSync(new URL("../public/variants.ini", import.meta.url), "utf8"));
+const VARIANT = "janggi_b0p1f1";
 
 interface Board {
   delete(): void;
@@ -23,7 +25,7 @@ const CHASE_START = "5k3/9/2n6/9/9/1R7/9/9/9/4K4 w - - 0 1";
 const CHASE_CYCLE = ["b5c5", "c8b6", "c5b5", "b6c8"];
 
 function replay(fen: string, moves: string[]) {
-  const board: Board = new ffish.Board("janggi", fen);
+  const board: Board = new ffish.Board(VARIANT, fen);
   const plies: ChasePly[] = [];
   const keys = [positionKey(board.fen())];
   for (const move of moves) {
@@ -87,7 +89,7 @@ test("neutral repetition is still a claimed Janggi score", () => {
   game.board.delete();
 });
 
-test("perpetual check still loses for the checking side, and bikjang stays on", () => {
+test("perpetual check still loses for the checking side", () => {
   const moves: string[] = [];
   const cycle = ["d8e8", "e10f10", "e8d8", "f10e10"];
   let claimed = "*";
@@ -98,9 +100,4 @@ test("perpetual check still loses for the checking side, and bikjang stays on", 
     game.board.delete();
   }
   assert.equal(claimed, "0-1");
-
-  const faced: Board = new ffish.Board("janggi", "4k4/9/9/9/9/9/9/9/9/R3K4 w - - 0 1");
-  assert.equal(faced.isBikjang(), true);
-  assert.equal(faced.legalMoves().split(" ").includes("e1e2"), false);
-  faced.delete();
 });
